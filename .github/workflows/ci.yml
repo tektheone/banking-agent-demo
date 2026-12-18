@@ -39,20 +39,44 @@ jobs:
       - run: uv sync --frozen
       - run: make test
 
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+
   compose:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Starts the stack with the fake Claude from docker-compose.smoke.yml (no API keys needed), then runs
+      # infra/smoke/smoke_test.py: WAF block, 429 rate limit, login then chat through the gateway.
       - name: Start the stack
-        run: make up
+        run: docker compose -f docker-compose.yml -f docker-compose.smoke.yml up -d --build --wait
       - name: Check health endpoints
         run: |
-          for port in 8000 8101 8102 8103; do
+          curl --fail --silent --show-error "http://127.0.0.1:8080/healthz"
+          curl --fail --silent --show-error "http://127.0.0.1:8080/api/healthz"; echo
+          for port in 8101 8102 8103; do
             curl --fail --silent --show-error "http://127.0.0.1:${port}/healthz"; echo
           done
+      - name: Edge smoke test
+        run: python3 infra/smoke/smoke_test.py
       - name: Show logs on failure
         if: failure()
-        run: docker compose logs
+        run: docker compose -f docker-compose.yml -f docker-compose.smoke.yml logs
       - name: Stop the stack
         if: always()
         run: make reset

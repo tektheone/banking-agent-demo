@@ -1,0 +1,22 @@
+# Overlay for `make smoke`: swaps Claude for a local fake so the whole request path can be tested offline.
+#   docker compose -f docker-compose.yml -f docker-compose.smoke.yml up -d --build --wait
+services:
+  fake-anthropic:
+    image: python:3.12-slim
+    command: ["python", "/smoke/fake_anthropic.py"]
+    volumes:
+      - ./infra/smoke:/smoke:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    environment:
+      ANTHROPIC_API_KEY: smoke-test-key
+      ANTHROPIC_BASE_URL: http://fake-anthropic:8080
+      DEMO_PASSWORD: demo-password
+    depends_on:
+      fake-anthropic:
+        condition: service_healthy

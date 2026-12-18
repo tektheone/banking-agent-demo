@@ -1,4 +1,4 @@
-.PHONY: install lint format test test-live seed-sql up down reset logs up-observability down-observability
+.PHONY: install lint format test test-live seed-sql up down reset logs up-observability down-observability smoke ui-install ui-check ui-dev
 
 install:  ## Install all Python packages and dev tools into .venv
 	uv sync
@@ -31,10 +31,26 @@ down-observability:  ## Stop everything including the observability stack (keeps
 	docker compose --profile observability down
 
 down:  ## Stop the stack (keeps the database volume)
-	docker compose down
+	docker compose down --remove-orphans
 
 reset:  ## Stop the stack and delete the database volume so the seed reloads on next `make up`
-	docker compose --profile observability down -v
+	docker compose --profile observability down -v --remove-orphans
 
 logs:
 	docker compose logs -f
+
+smoke:  ## Start the stack with a fake Claude and run the edge smoke test (WAF, rate limit, login + chat)
+	docker compose -f docker-compose.yml -f docker-compose.smoke.yml up -d --build --wait
+	python3 infra/smoke/smoke_test.py
+
+ui-install:  ## Install the frontend's npm packages
+	npm --prefix frontend ci
+
+ui-check:  ## Frontend lint, typecheck, tests and production build
+	npm --prefix frontend run lint
+	npm --prefix frontend run typecheck
+	npm --prefix frontend run test
+	npm --prefix frontend run build
+
+ui-dev:  ## Vite dev server with hot reload on http://127.0.0.1:5173 (proxies /api to the gateway on :8080)
+	npm --prefix frontend run dev

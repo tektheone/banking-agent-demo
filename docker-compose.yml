@@ -87,8 +87,6 @@ services:
       TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-false}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://langfuse-web:3000/api/public/otel
       OTEL_EXPORTER_OTLP_HEADERS: Authorization=Basic%20cGstbGYtYmFuay1kZW1vOnNrLWxmLWJhbmstZGVtbw==
-    ports:
-      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:
       redis:
         condition: service_healthy
@@ -324,6 +322,52 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://localhost:3000/api/health"]
       interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Edge layer. browser -> gateway (rate limits, size limits, timeouts, headers, built UI) -> waf -> backend.
+  # The gateway is the only service published for browser traffic.
+  waf:
+    image: owasp/modsecurity-crs:4.31.0-nginx-alpine-202612181212
+    restart: unless-stopped
+    environment:
+      BACKEND: http://backend:8000
+      MODSEC_RULE_ENGINE: "On" # blocking mode; "DetectionOnly" would only log
+      BLOCKING_PARANOIA: "1"
+      ANOMALY_INBOUND: "5"
+      PROXY_TIMEOUT: 120s
+      MODSEC_REQ_BODY_LIMIT: "65536"
+      MODSEC_REQ_BODY_NOFILES_LIMIT: "65536"
+    volumes:
+      - ./infra/waf/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      # The Host header must not be a bare IP, or CRS rule 920350 blocks the probe.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "--header", "Host: waf.internal", "http://127.0.0.1:8080/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  gateway:
+    build:
+      context: .
+      dockerfile: infra/gateway/Dockerfile
+    image: banking-agent-demo-gateway:local
+    restart: unless-stopped
+    environment:
+      EDGE_RATE_GENERAL: ${EDGE_RATE_GENERAL:-20r/s}
+      EDGE_RATE_LOGIN: ${EDGE_RATE_LOGIN:-10r/m}
+      EDGE_RATE_CHAT: ${EDGE_RATE_CHAT:-30r/m}
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      waf:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 3s
       timeout: 3s
       retries: 20
 
