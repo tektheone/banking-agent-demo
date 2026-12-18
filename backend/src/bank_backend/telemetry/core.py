@@ -64,6 +64,19 @@ def _json(value: Any) -> str:
     return json.dumps(value, default=str, ensure_ascii=False, sort_keys=True)
 
 
+def _record_error(span: Span, exc: BaseException) -> None:
+    """Mark a span failed with the exception's type and its message *redacted*.
+
+    OpenTelemetry's own ``record_exception`` and status-on-exception copy ``str(exc)`` verbatim, and upstream error
+    messages can quote a customer's email or card number back; neither the stack trace nor the raw message is kept.
+    """
+    span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
+    span.add_event(
+        "exception",
+        {"exception.type": type(exc).__qualname__, "exception.message": redact_for_telemetry(str(exc))},
+    )
+
+
 class Telemetry:
     def __init__(
         self,
@@ -114,8 +127,17 @@ class Telemetry:
 
     @contextmanager
     def _span(self, name: str, kind: str, attributes: dict[str, Any]) -> Iterator[Span]:
-        with self.tracer.start_as_current_span(name, attributes={"bank.span.kind": kind, **attributes}) as span:
-            yield span
+        with self.tracer.start_as_current_span(
+            name,
+            attributes={"bank.span.kind": kind, **attributes},
+            record_exception=False,  # both would copy the raw exception text onto the span; see _record_error
+            set_status_on_exception=False,
+        ) as span:
+            try:
+                yield span
+            except BaseException as exc:
+                _record_error(span, exc)
+                raise
 
     @asynccontextmanager
     async def chat_request(self, scope: ScopeLike, message: str) -> AsyncIterator[ChatRequestHandle]:
@@ -344,8 +366,7 @@ class LlmCall:
             return
         self._done = True
         span = self._span
-        span.record_exception(exc)
-        span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
+        _record_error(span, exc)
         span.set_attribute("error.type", type(exc).__name__)
         if self._prompt is not None:
             span.add_event("gen_ai.content.prompt", {"gen_ai.prompt": self._prompt})

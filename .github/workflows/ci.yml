@@ -39,6 +39,41 @@ jobs:
       - run: uv sync --frozen
       - run: make test
 
+  # The Agent Evaluation Suite, offline: scripted fake models, no API keys. It fails if any scenario fails or a
+  # category's pass rate is below its threshold (100% for authorisation and PII, see evals/thresholds.yaml).
+  # Never run the live evals (`make eval-live`) here: they need real API keys and spend money.
+  evals:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: make eval
+      - name: Show the report in the job summary
+        if: always()
+        run: |
+          if [ -f evals/reports/report.md ]; then cat evals/reports/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: evals/reports/
+          if-no-files-found: ignore
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

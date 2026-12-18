@@ -21,3 +21,5 @@ dist/
 .DS_Store
 .idea/
 .vscode/
+# Agent Evaluation Suite reports (make eval)
+evals/reports/
