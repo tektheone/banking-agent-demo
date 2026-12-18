@@ -89,7 +89,9 @@ def check_waf() -> None:
     clean = request("GET", "/api/healthz")
     check("a normal request passes the WAF and reaches the backend", clean.status == 200, f"got {clean.status}")
     attack = urllib.parse.quote("1' UNION SELECT NULL,username,password FROM users--")
-    blocked = request("GET", f"/api/openapi.json?id={attack}")
+    # /api/auth/login is proxied to the WAF (the gateway 404s unknown /api routes itself), and a valid
+    # login body means only the WAF can answer 403; the backend alone would answer 200 or 401.
+    blocked = request("POST", f"/api/auth/login?id={attack}", {"username": USERNAME, "password": PASSWORD})
     check("a SQL-injection-looking request is blocked by the WAF (403)", blocked.status == 403, f"got {blocked.status}")
 
 
