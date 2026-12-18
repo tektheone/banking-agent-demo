@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import threading
 import time
@@ -17,6 +18,8 @@ from bank_mcp_common import Database, add_health_route, jsonable, like_pattern
 from bank_mcp_service import create_server as create_service
 from bank_mcp_transactions import create_server as create_transactions
 from mcp import Client
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from psycopg_pool import PoolTimeout
 
 pytestmark = pytest.mark.anyio
 
@@ -144,3 +147,49 @@ async def test_servers_work_over_streamable_http(bank_reader_dsn, create_server,
     finally:
         http.should_exit = True
         thread.join(timeout=10)
+
+
+async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except ConnectionError:
+        pass
+    finally:
+        writer.close()
+
+
+async def test_database_recovers_when_postgres_was_down_at_first_use(bank_reader_dsn) -> None:
+    # Clients reach Postgres through a local TCP port that refuses connections until "Postgres comes up".
+    params = conninfo_to_dict(bank_reader_dsn)
+    host = params.get("host") or "localhost"
+    target_port = int(params.get("port") or 5432)
+    port = _free_port()
+    db = Database(make_conninfo("", **{**params, "host": "127.0.0.1", "port": str(port)}), timeout=1)
+
+    async def forward(client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
+        if host.startswith("/"):
+            reader, writer = await asyncio.open_unix_connection(f"{host}/.s.PGSQL.{target_port}")
+        else:
+            reader, writer = await asyncio.open_connection(host, target_port)
+        await asyncio.gather(_pipe(client_reader, writer), _pipe(reader, client_writer))
+
+    proxy = None
+    try:
+        with pytest.raises(PoolTimeout):
+            await db.fetch_one("SELECT 1 AS ok")
+
+        proxy = await asyncio.start_server(forward, "127.0.0.1", port)
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                assert await db.fetch_one("SELECT 1 AS ok") == {"ok": 1}
+                break
+            except Exception:
+                if time.monotonic() > deadline:
+                    raise
+    finally:
+        await db.close()
+        if proxy is not None:
+            proxy.close()

@@ -105,21 +105,34 @@ async def test_search_never_returns_other_customers_transactions(tools, admin_qu
 
 
 async def test_spending_summary_by_category_matches_database(tools, admin_query) -> None:
-    result = await tools.ok("get_spending_summary", customer_id="cust_001", group_by="category")
+    # Oracle from the tool's contract: all money out counts as spending except moves between the customer's
+    # own accounts (own-account transfers and card payments, whose descriptions name the other own account).
     rows = admin_query(
         """
         SELECT t.category, -sum(t.amount) AS spent FROM transactions t JOIN accounts a USING (account_id)
-        WHERE a.customer_id = 'cust_001' AND t.amount < 0 AND t.category NOT IN ('transfer', 'card_payment')
+        WHERE a.customer_id = 'cust_001' AND t.amount < 0
+          AND NOT EXISTS (
+              SELECT 1 FROM accounts own
+              WHERE own.customer_id = a.customer_id AND own.account_id <> t.account_id
+                AND t.description LIKE '%%' || own.account_id || '%%'
+          )
         GROUP BY t.category
         """
     )
     expected = {r["category"]: r["spent"] for r in rows}
+    result = await tools.ok("get_spending_summary", customer_id="cust_001", group_by="category")
     got = {g["key"]: Decimal(g["total_spent"]) for g in result["groups"]}
     assert got == expected
-    assert "transfer" not in got and "card_payment" not in got and "income" not in got
     assert Decimal(result["total_spent"]) == sum(expected.values())
     totals = [Decimal(g["total_spent"]) for g in result["groups"]]
     assert totals == sorted(totals, reverse=True)
+
+    # A QuickPay payment to another person is money leaving the customer, so it must count as spending.
+    sent = await tools.ok("search_transactions", customer_id="cust_001", query="QuickPay to")
+    assert sent["count"] == 1
+    payment = sent["transactions"][0]
+    assert Decimal(payment["amount"]) < 0
+    assert got.get(payment["category"], Decimal(0)) >= -Decimal(payment["amount"])
 
 
 async def test_spending_summary_by_month(tools) -> None:

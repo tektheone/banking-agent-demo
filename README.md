@@ -45,6 +45,13 @@ make up                # build and start Postgres, Redis, the backend and the th
 Each MCP server also answers `GET /healthz`. `make down` stops the stack; `make reset` also deletes the
 database volume so the seed data reloads on the next `make up`.
 
+## Security boundary
+
+The Coordinator Agent handles authorisation, so a `customer_id` must never be chosen by an LLM. The MCP
+servers trust the `customer_id` they are given. The agents phase will bind `customer_id` from the
+authenticated session in trusted backend code and hide it from the tool schemas that models see; until then
+nothing enforces this. The MCP server ports are published on `127.0.0.1` only, for local demo use.
+
 ## Test it
 
 ```sh

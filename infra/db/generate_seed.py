@@ -364,7 +364,7 @@ def build_transactions(rng: random.Random, accounts: list[tuple]) -> list[tuple]
             rng.randint(10, 60),
             -money(rng, 15, 120),
             "QuickPay",
-            "transfer",
+            "p2p_payment",
             f"QuickPay to {friend[1]} ({friend[2]}, {friend[3]})",
         )
         add(
@@ -372,7 +372,7 @@ def build_transactions(rng: random.Random, accounts: list[tuple]) -> list[tuple]
             rng.randint(10, 60),
             money(rng, 15, 120),
             "QuickPay",
-            "transfer",
+            "p2p_payment",
             f"QuickPay from {friend[1]} - memo: dinner split, call me at {friend[3]}",
         )
 
