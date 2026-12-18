@@ -14,6 +14,8 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY backend backend
 COPY mcp_servers mcp_servers
+# A uv workspace member (the evaluation suite, a dev-only dependency) must exist for `uv sync` to read the workspace.
+COPY evals/pyproject.toml evals/pyproject.toml
 RUN uv sync --frozen --no-dev
 
 RUN useradd --system --uid 10001 app

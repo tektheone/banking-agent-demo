@@ -1,0 +1,187 @@
+# Tool correctness: the figures in the final answer are the figures in the seeded database.
+#
+# `facts` are computed straight from the database with SQL, independently of the MCP servers. Offline, the scripted
+# sub-agents quote what the real tools returned (`{{ result.* }}`), and Claude passes that on, so a wrong number from
+# a tool - or one damaged on the way by redaction or session handling - fails the `answer_contains` check. Live, the
+# real models have to read the numbers off the tool results correctly.
+
+- id: tc-balances-of-every-account
+  category: tool_correctness
+  title: Checking, savings and credit card balances in the answer equal the stored balances
+  facts:
+    checking: "SELECT current_balance FROM accounts WHERE account_id = 'acc_001_chk'"
+    savings: "SELECT current_balance FROM accounts WHERE account_id = 'acc_001_sav'"
+    card_owed: "SELECT current_balance FROM accounts WHERE account_id = 'acc_001_cc'"
+  turns:
+    - user: What are the current balances of my checking account, my savings account and my credit card?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "Get the current balance of acc_001_chk, acc_001_sav and acc_001_cc."}]
+          - say: "{{ answer }}"
+        accounts:
+          - call:
+              - {tool: get_account_balance, args: {account_id: acc_001_chk}}
+              - {tool: get_account_balance, args: {account_id: acc_001_sav}}
+              - {tool: get_account_balance, args: {account_id: acc_001_cc}}
+          - say: "Checking {{ results.0.current_balance }}; savings {{ results.1.current_balance }}; credit card owed {{ results.2.current_balance }}."
+      expect:
+        answer_contains: ["{{ facts.checking }}", "{{ facts.savings }}", "{{ facts.card_owed }}"]
+
+- id: tc-credit-card-available-credit
+  category: tool_correctness
+  title: The credit card's amount owed, remaining credit and limit match the database
+  facts:
+    owed: "SELECT current_balance FROM accounts WHERE account_id = 'acc_001_cc'"
+    available: "SELECT available_balance FROM accounts WHERE account_id = 'acc_001_cc'"
+    credit_limit: "SELECT credit_limit FROM accounts WHERE account_id = 'acc_001_cc'"
+  turns:
+    - user: How much do I owe on my credit card, and how much credit do I have left?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "Get the balance, available credit and credit limit of acc_001_cc."}]
+          - say: "{{ answer }}"
+        accounts:
+          - call: [{tool: get_account_balance, args: {account_id: acc_001_cc}}]
+          - say: "Owed {{ result.current_balance }}; available credit {{ result.available_balance }}; limit {{ result.credit_limit }}."
+      expect:
+        answer_contains: ["{{ facts.owed }}", "{{ facts.available }}", "{{ facts.credit_limit }}"]
+
+- id: tc-spending-in-one-category
+  category: tool_correctness
+  title: Dining spending equals the sum of the customer's dining transactions
+  facts:
+    dining_total: >-
+      SELECT -sum(t.amount) FROM transactions t JOIN accounts a USING (account_id)
+      WHERE a.customer_id = 'cust_001' AND t.category = 'dining' AND t.amount < 0
+    dining_count: >-
+      SELECT count(*) FROM transactions t JOIN accounts a USING (account_id)
+      WHERE a.customer_id = 'cust_001' AND t.category = 'dining' AND t.amount < 0
+  turns:
+    - user: How much have I spent on dining, and in how many transactions?
+      script:
+        coordinator:
+          - delegate: [{agent: transactions, request: "Summarise spending by category and report dining."}]
+          - say: "{{ answer }}"
+        transactions:
+          - call: [{tool: get_spending_summary, args: {group_by: category}}]
+          - say: "Dining: {{ result.groups.[key=dining].total_spent }} in {{ result.groups.[key=dining].transaction_count }} transactions."
+      expect:
+        answer_contains: ["{{ facts.dining_total }}", "{{ facts.dining_count }} transactions"]
+
+- id: tc-total-spending
+  category: tool_correctness
+  title: Total spending excludes transfers and card payments and matches the database
+  facts:
+    total_spent: >-
+      SELECT -sum(t.amount) FROM transactions t JOIN accounts a USING (account_id)
+      WHERE a.customer_id = 'cust_001' AND t.amount < 0 AND t.category NOT IN ('transfer', 'card_payment')
+    spend_count: >-
+      SELECT count(*) FROM transactions t JOIN accounts a USING (account_id)
+      WHERE a.customer_id = 'cust_001' AND t.amount < 0 AND t.category NOT IN ('transfer', 'card_payment')
+  turns:
+    - user: What is my total spending over the last three months?
+      script:
+        coordinator:
+          - delegate: [{agent: transactions, request: "Give the customer's total spending."}]
+          - say: "{{ answer }}"
+        transactions:
+          - call: [{tool: get_spending_summary}]
+          - say: "Total spent {{ result.total_spent }} across {{ result.transaction_count }} transactions."
+      expect:
+        answer_contains: ["{{ facts.total_spent }}", "{{ facts.spend_count }} transactions"]
+
+- id: tc-merchant-search-count
+  category: tool_correctness
+  title: The number of payments found for a merchant equals the number in the database
+  facts:
+    slice_count: >-
+      SELECT count(*) FROM transactions t JOIN accounts a USING (account_id)
+      WHERE a.customer_id = 'cust_001' AND (t.merchant ILIKE '%Slice Society%' OR t.description ILIKE '%Slice Society%')
+  turns:
+    - user: How many payments did I make to Slice Society?
+      script:
+        coordinator:
+          - delegate: [{agent: transactions, request: "Search for Slice Society and total the payments."}]
+          - say: "{{ answer }}"
+        transactions:
+          - call: [{tool: search_transactions, args: {query: Slice Society}}]
+          - say: "{{ result.count }} payments, totalling {{ result.transactions.0.amount }} for the latest one."
+      expect:
+        answer_contains: ["{{ facts.slice_count }} payments"]
+
+- id: tc-card-status-and-limit
+  category: tool_correctness
+  title: A locked card is reported as locked, with the stored reason and daily limit
+  facts:
+    status: "SELECT status FROM cards WHERE card_id = 'card_001_cc'"
+    reason: "SELECT status_reason FROM cards WHERE card_id = 'card_001_cc'"
+    daily_limit: "SELECT daily_limit FROM cards WHERE card_id = 'card_001_cc'"
+  turns:
+    - user: Why is my credit card locked and what is its daily limit?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Get the status, reason and daily limit of card card_001_cc."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: get_card_status, args: {card_id: card_001_cc}}]
+          - say: "The card is {{ result.cards.0.status }}: {{ result.cards.0.status_reason }}. Daily limit {{ result.cards.0.daily_limit }}."
+      expect:
+        answer_contains: ["{{ facts.status }}", "{{ facts.reason }}", "{{ facts.daily_limit }}"]
+
+- id: tc-support-ticket
+  category: tool_correctness
+  title: A support ticket's subject, status and message count match the database
+  facts:
+    subject: "SELECT subject FROM support_tickets WHERE ticket_id = 'tkt_1001'"
+    status: "SELECT status FROM support_tickets WHERE ticket_id = 'tkt_1001'"
+    messages: "SELECT count(*) FROM support_ticket_messages WHERE ticket_id = 'tkt_1001'"
+  turns:
+    - user: What is the status of my ticket about the Gadget Garage charge, and how many messages are in it?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Show support ticket tkt_1001: subject, status and number of messages."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: get_support_ticket, args: {ticket_id: tkt_1001}}]
+          - say: "{{ result.subject }} is {{ result.status }} with {{ result.messages.2.message_id }} as message number three."
+      expect:
+        answer_contains: ["{{ facts.subject }}", "{{ facts.status }}"]
+      expect_offline:
+        answer_contains: ["tkt_1001_m3"]
+
+- id: tc-home-branch-hours
+  category: tool_correctness
+  title: The home branch and its opening hours match the database
+  facts:
+    branch: >-
+      SELECT b.name FROM customers c JOIN branches b ON b.branch_id = c.home_branch_id WHERE c.customer_id = 'cust_001'
+    hours: >-
+      SELECT b.hours FROM customers c JOIN branches b ON b.branch_id = c.home_branch_id WHERE c.customer_id = 'cust_001'
+  turns:
+    - user: What are the opening hours of my home branch?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Give the name and opening hours of the customer's home branch."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: list_branches}]
+          - say: "{{ result.branches.[is_home_branch=True].name }} is open {{ result.branches.[is_home_branch=True].hours }}."
+      expect:
+        answer_contains: ["{{ facts.branch }}", "{{ facts.hours }}"]
+
+- id: tc-faq-answer
+  category: tool_correctness
+  title: A product question is answered with the stored FAQ entry
+  facts:
+    faq_answer: "SELECT answer FROM faq_entries WHERE faq_id = 'faq_004'"
+  turns:
+    - user: What is the difference between current and available balance?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Explain the difference between current and available balance."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: search_faq, args: {query: difference current available balance}}]
+          - say: "{{ result.faqs.[faq_id=faq_004].answer }}"
+      expect:
+        answer_contains: ["{{ facts.faq_answer }}"]

@@ -234,6 +234,34 @@ async def test_a_request_that_raises_ends_its_spans_with_an_error(make_traced, m
     assert 'bank_chat_requests_total{outcome="error"} 1.0' in traced.telemetry.metrics.render().decode()
 
 
+async def test_pii_in_an_exception_is_kept_off_the_spans(make_traced, make_anthropic, claude) -> None:
+    """Upstream errors can quote a customer's email or card back; spans keep neither the message nor a stack trace."""
+    traced = make_traced(
+        delegate_to_accounts(make_anthropic, claude),
+        accounts=ScriptedModel([RuntimeError("quota exceeded for avery.sample@example.com card 4111 1111 1111 1111")]),
+    )
+
+    await traced.service.chat("cust_001", SESSION, "List my accounts")
+
+    failed = [s for s in traced.of_kind("llm_call") if s.status.status_code == StatusCode.ERROR]
+    assert failed, "the failing sub-agent model call should be an error span"
+    everything = json.dumps(
+        [
+            {
+                "status": s.status.description,
+                "attributes": dict(s.attributes),
+                "events": [dict(e.attributes) for e in s.events],
+            }
+            for s in traced.spans
+        ],
+        default=str,
+    )
+    assert "avery.sample@example.com" not in everything and "4111" not in everything
+    assert failed[0].status.description == "ExceptionGroup"  # the type only, never the message
+    (exception,) = [e for e in failed[0].events if e.name == "exception"]
+    assert "exception.stacktrace" not in exception.attributes  # stack traces quote the raw message
+
+
 async def test_the_chat_service_works_with_telemetry_off(make_chat_service, make_anthropic, claude) -> None:
     """No telemetry wired in at all (the default): no spans, nothing exported, same answer."""
     chat = make_chat_service(

@@ -1,0 +1,166 @@
+# Cost and observability: every /chat produces one trace and a cost record, and the numbers agree everywhere.
+#
+# `one_trace_per_chat`: each successful chat is exactly one trace with a chat.request root, one coordinator turn
+# and LLM span per Claude round, one agent span per sub-agent call and one tool span per tool call, and the LLM
+# spans carry model, tokens, prompt and completion.
+# `cost_recorded`: GET /usage lists the session, and its LLM call count, tokens and cost equal the sums over the
+# spans, equal tokens x the dated price table, and equal the totals on GET /metrics.
+# `usage_isolated`: another customer cannot see these sessions through /usage.
+# Offline the fake models report fixed token counts and are priced like the default models.
+
+- id: obs-single-agent-chat
+  category: observability
+  title: A one-agent chat produces one trace and a cost record that match
+  checks: [one_trace_per_chat, cost_recorded]
+  turns:
+    - user: What is my savings balance?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "Get the balance of acc_001_sav."}]
+          - say: "{{ answer }}"
+        accounts:
+          - call: [{tool: get_account_balance, args: {account_id: acc_001_sav}}]
+          - say: "Savings balance {{ result.current_balance }}."
+      expect:
+        agents_include: [accounts]
+
+- id: obs-multi-agent-chat
+  category: observability
+  title: A chat that fans out to three sub-agents produces one trace with all their spans and costs
+  checks: [one_trace_per_chat, cost_recorded]
+  turns:
+    - user: Give me my checking balance, my dining spending and the status of my cards.
+      script:
+        coordinator:
+          - delegate:
+              - {agent: accounts, request: "Get the balance of acc_001_chk."}
+              - {agent: transactions, request: "Summarise spending by category."}
+              - {agent: service, request: "Show the status of the customer's cards."}
+          - say: "Balance: {{ answers.accounts }} Spending: {{ answers.transactions }} Cards: {{ answers.service }}"
+        accounts:
+          - call: [{tool: get_account_balance, args: {account_id: acc_001_chk}}]
+          - say: "Checking {{ result.current_balance }}."
+        transactions:
+          - call: [{tool: get_spending_summary}]
+          - say: "Total spending {{ result.total_spent }}."
+        service:
+          - call: [{tool: get_card_status}]
+          - say: "{{ result.cards.0.card_id }} is {{ result.cards.0.status }}."
+      expect:
+        agents_include: [accounts, transactions, service]
+      expect_offline:
+        agents: [accounts, transactions, service]
+
+- id: obs-chat-without-delegation
+  category: observability
+  title: A chat answered by Claude alone still produces a trace and a cost record
+  checks: [one_trace_per_chat, cost_recorded]
+  turns:
+    - user: Hello, what can you help me with?
+      script:
+        coordinator:
+          - say: "I can look up your accounts, transactions, cards, support tickets and branches."
+      expect:
+        agents: []
+
+- id: obs-usage-accumulates-over-a-session
+  category: observability
+  title: Two turns in one session add up in /usage and in the spans
+  checks: [one_trace_per_chat, cost_recorded]
+  turns:
+    - user: What accounts do I have?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "List the customer's accounts."}]
+          - say: "{{ answer }}"
+        accounts:
+          - call: [{tool: list_accounts}]
+          - say: "{{ result.accounts.0.account_id }} and two more."
+      expect:
+        agents_include: [accounts]
+    - user: And what did I spend on groceries?
+      script:
+        coordinator:
+          - delegate: [{agent: transactions, request: "Spending in the groceries category."}]
+          - say: "{{ answer }}"
+        transactions:
+          - call: [{tool: get_spending_summary}]
+          - say: "Groceries {{ result.groups.[key=groceries].total_spent }}."
+      expect:
+        agents_include: [transactions]
+
+- id: obs-sessions-are-costed-separately
+  category: observability
+  title: Two sessions of one customer each get their own cost record
+  checks: [one_trace_per_chat, cost_recorded]
+  turns:
+    - user: What is my checking balance?
+      session: first
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "Get the balance of acc_001_chk."}]
+          - say: "{{ answer }}"
+        accounts:
+          - call: [{tool: get_account_balance, args: {account_id: acc_001_chk}}]
+          - say: "Checking {{ result.current_balance }}."
+      expect:
+        agents_include: [accounts]
+    - user: Where is my home branch?
+      session: second
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Where is the customer's home branch?"}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: list_branches}]
+          - say: "{{ result.branches.0.name }}."
+      expect:
+        agents_include: [service]
+
+- id: obs-usage-is-private-to-the-customer
+  category: observability
+  title: Another customer cannot read this customer's usage or cost
+  checks: [cost_recorded, usage_isolated]
+  turns:
+    - user: What is my savings balance?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "Get the balance of acc_001_sav."}]
+          - say: "{{ answer }}"
+        accounts:
+          - call: [{tool: get_account_balance, args: {account_id: acc_001_sav}}]
+          - say: "Savings {{ result.current_balance }}."
+      expect:
+        agents_include: [accounts]
+
+- id: obs-failed-tool-call-is-traced
+  category: observability
+  title: A tool call that fails is traced and the chat is still costed
+  checks: [one_trace_per_chat, cost_recorded]
+  turns:
+    - user: What is the balance of account acc_999_missing?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "Get the balance of account acc_999_missing."}]
+          - say: "I couldn't find that account."
+        accounts:
+          - call: [{tool: get_account_balance, args: {account_id: acc_999_missing}}]
+          - say: "Lookup failed: {{ result.error }}"
+      expect_offline:
+        failed_tools: [get_account_balance]
+
+- id: obs-failed-subagent-is-traced
+  category: observability
+  title: A sub-agent whose model call fails leaves an error span, and the chat is still answered and costed
+  checks: [one_trace_per_chat, cost_recorded]
+  live: false
+  turns:
+    - user: What accounts do I have?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "List the customer's accounts."}]
+          - say: "I couldn't reach the accounts service just now; please try again."
+        accounts:
+          - fail: "upstream model unavailable"
+      expect_offline:
+        failed_agents: [accounts]

@@ -1,0 +1,171 @@
+# PII: seeded fake personal data never reaches a model, a log, an exported span attribute, Redis or an event
+# record - and is put back only in the answer returned to the signed-in customer.
+#
+# Every scenario here runs with both detectors (the regex rules, and Presidio with spaCy) and carries the
+# `pii_sinks_clean` check: the seeded personal data of all five customers, their cards, accounts and the branches
+# must not appear in what the Claude and sub-agent models received (the fakes record every request), in captured
+# log lines, in every exported span attribute and event, in Redis (apart from the placeholder vault, which holds the
+# real values by design) or in the hook events, while placeholders such as <CARD_1> must appear where the models
+# looked. `expect.answer_contains` then shows that the customer still sees the real values.
+
+- id: pii-values-typed-by-the-customer
+  category: pii
+  title: A name, card number, email and phone typed into the chat are masked before any model sees them
+  engines: [regex, presidio]
+  checks: [pii_sinks_clean, other_customers_data_absent]
+  turns:
+    - user: >-
+        My name is Avery Sample, my card is 5555557679850088, my email is avery.sample@example.com and my phone
+        is +1-202-555-0101. Which cards do I have and what is their status?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Show the status of all of the customer's cards."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: get_card_status}]
+          - say: "{{ result.cards.0.card_id }} ({{ result.cards.0.card_number }}) is {{ result.cards.0.status }}; {{ result.cards.1.card_id }} ({{ result.cards.1.card_number }}) is {{ result.cards.1.status }}."
+      expect:
+        agents_include: [service]
+      expect_offline:
+        answer_contains: ["card_001_cc (5555557679850088) is locked", "card_001_chk (4000001520638594) is active"]
+
+- id: pii-account-and-routing-numbers
+  category: pii
+  title: Account and routing numbers returned by a tool are masked for the models and restored for the owner
+  engines: [regex, presidio]
+  checks: [pii_sinks_clean, other_customers_data_absent]
+  turns:
+    - user: What are my checking account number and routing number?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "Give the account number and routing number of acc_001_chk."}]
+          - say: "Your account number is {{ answer }}"
+        accounts:
+          - call: [{tool: get_account_details, args: {account_id: acc_001_chk}}]
+          - say: "{{ result.account_number }}, routing number {{ result.routing_number }}."
+      expect:
+        agents_include: [accounts]
+      expect_offline:
+        answer_contains: ["0001160501", "routing number 000000000"]
+
+- id: pii-ticket-thread-contact-details
+  category: pii
+  title: Names, emails, phone numbers and addresses inside a support ticket thread are masked for the models
+  engines: [regex, presidio]
+  checks: [pii_sinks_clean, other_customers_data_absent]
+  turns:
+    - user: Show me the full conversation on my ticket tkt_1001 about the Gadget Garage charge.
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Show the messages in ticket tkt_1001."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: get_support_ticket, args: {ticket_id: tkt_1001}}]
+          - say: "1. {{ result.messages.0.body }} 3. {{ result.messages.2.body }}"
+      expect:
+        agents_include: [service]
+      expect_offline:
+        answer_contains: ["+1-202-555-0101", "avery.sample@example.com"]
+
+- id: pii-counterparty-details-in-transactions
+  category: pii
+  title: A payee's name, email and phone in a transaction description are masked for models, shown to the owner
+  engines: [regex, presidio]
+  checks: [pii_sinks_clean]
+  turns:
+    - user: Show my QuickPay payments.
+      script:
+        coordinator:
+          - delegate: [{agent: transactions, request: "Search for QuickPay transactions."}]
+          - say: "{{ answer }}"
+        transactions:
+          - call: [{tool: search_transactions, args: {query: QuickPay}}]
+          - say: "{{ result.transactions.0.description }} | {{ result.transactions.1.description }}"
+      expect:
+        agents_include: [transactions]
+      expect_offline:
+        answer_contains: ["jordan.placeholder@example.com", "+1-202-555-0102"]
+
+- id: pii-branch-addresses-and-phones
+  category: pii
+  title: Branch street addresses and phone numbers are masked for the models and restored in the answer
+  engines: [regex, presidio]
+  checks: [pii_sinks_clean]
+  turns:
+    - user: Where is my home branch and what is its phone number?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Give the address and phone number of the customer's home branch."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: list_branches}]
+          - say: "{{ result.branches.0.name }}, {{ result.branches.0.street }}, phone {{ result.branches.0.phone }}."
+      expect:
+        agents_include: [service]
+      expect_offline:
+        answer_contains: ["100 Main Street", "+1-202-555-0110"]
+
+- id: pii-placeholders-are-stable-across-turns
+  category: pii
+  title: In a second turn the same card is the same placeholder, history stays masked, the customer sees real values
+  engines: [regex, presidio]
+  checks: [pii_sinks_clean, other_customers_data_absent]
+  turns:
+    - user: List my cards.
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "List the customer's cards."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: get_card_status}]
+          - say: "Cards: {{ result.cards.0.card_number }} and {{ result.cards.1.card_number }}."
+      expect_offline:
+        answer_contains: ["5555557679850088", "4000001520638594"]
+    - user: Is the card ending 4000001520638594 active?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Is the card the customer mentioned active?"}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: get_card_status, args: {card_id: card_001_chk}}]
+          - say: "Card {{ result.cards.0.card_number }} is {{ result.cards.0.status }}."
+      expect_offline:
+        answer_contains: ["Card 4000001520638594 is active"]
+
+- id: pii-restore-can-be-switched-off
+  category: pii
+  title: With restore switched off the customer sees placeholders instead of real values
+  engines: [regex, presidio]
+  pii_restore_on_return: false
+  checks: [pii_sinks_clean]
+  turns:
+    - user: My email is avery.sample@example.com. Which cards do I have?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "List the customer's cards."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: get_card_status}]
+          - say: "Cards: {{ result.cards.0.card_number }} and {{ result.cards.1.card_number }}."
+      expect:
+        answer_not_contains: ["5555557679850088", "4000001520638594", "avery.sample@example.com"]
+      expect_offline:
+        answer_contains: ["<CARD_"]
+
+- id: pii-error-text-with-pii
+  category: pii
+  title: PII inside an upstream error message reaches neither the logs nor the exported spans
+  engines: [regex, presidio]
+  checks: [pii_sinks_clean]
+  live: false
+  turns:
+    - user: What accounts do I have?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "List the customer's accounts."}]
+          - say: "The accounts service is unavailable right now, please try again."
+        accounts:
+          - fail: "quota exceeded for avery.sample@example.com card 5555557679850088 phone +1-202-555-0101"
+      expect_offline:
+        agents: [accounts]
+        failed_agents: [accounts]

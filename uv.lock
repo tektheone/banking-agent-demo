@@ -5,6 +5,7 @@ requires-python = "==3.12.*"
 [manifest]
 members = [
     "bank-backend",
+    "bank-evals",
     "bank-mcp-accounts",
     "bank-mcp-common",
     "bank-mcp-service",
@@ -111,6 +112,35 @@ requires-dist = [
 ]
 
 [[package]]
+name = "bank-evals"
+version = "0.1.0"
+source = { editable = "evals" }
+dependencies = [
+    { name = "bank-backend" },
+    { name = "bank-mcp-accounts" },
+    { name = "bank-mcp-common" },
+    { name = "bank-mcp-service" },
+    { name = "bank-mcp-transactions" },
+    { name = "fakeredis" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "bank-backend", editable = "backend" },
+    { name = "bank-mcp-accounts", editable = "mcp_servers/accounts" },
+    { name = "bank-mcp-common", editable = "mcp_servers/common" },
+    { name = "bank-mcp-service", editable = "mcp_servers/service" },
+    { name = "bank-mcp-transactions", editable = "mcp_servers/transactions" },
+    { name = "fakeredis", specifier = ">=2.30" },
+    { name = "httpx", specifier = ">=0.29.0" },
+    { name = "pydantic", specifier = ">=2.10" },
+    { name = "pyyaml", specifier = ">=6" },
+]
+
+[[package]]
 name = "bank-mcp-accounts"
 version = "0.1.0"
 source = { editable = "mcp_servers/accounts" }
@@ -176,6 +206,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "bank-evals" },
     { name = "fakeredis" },
     { name = "httpx" },
     { name = "pgserver" },
@@ -194,6 +225,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "bank-evals", editable = "evals" },
     { name = "fakeredis", specifier = ">=2.30" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "pgserver", specifier = ">=0.1.4" },

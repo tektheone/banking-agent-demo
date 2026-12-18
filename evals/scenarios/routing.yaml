@@ -1,0 +1,198 @@
+# Routing accuracy: each kind of question must reach the right sub-agent and use the right tool.
+#
+# Offline the scripted Claude delegates the way a correct coordinator would, so what is tested is the path from a
+# delegation to the tool call that really reaches an MCP server (and that nothing else runs). Live, the real Claude
+# has to choose; the `expect` block (agents_include / tools_any / forbidden_tools) is what a good answer must satisfy
+# and `expect_offline` pins the exact routing of the script.
+#
+# Scripts: `coordinator` steps are Claude's responses in order, each either `delegate`, `tool_use` or `say`; the
+# `accounts` / `transactions` / `service` lists are that sub-agent's model responses (`call` tools, then `say`).
+# `{{ result.x }}` and `{{ answer }}` fill in what the tools and sub-agents really returned.
+
+- id: routing-balance
+  category: routing
+  title: A balance question goes to the Accounts agent and its balance tool
+  turns:
+    - user: What is the balance on my checking account?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "Get the current and available balance of the customer's checking account."}]
+          - say: "{{ answer }}"
+        accounts:
+          - call: [{tool: list_accounts}]
+          - call: [{tool: get_account_balance, args: {account_id: acc_001_chk}}]
+          - say: "Everyday Checking (acc_001_chk): current balance {{ result.current_balance }} {{ result.currency }}."
+      expect:
+        agents_include: [accounts]
+        tools_any: [get_account_balance, list_accounts]
+        forbidden_tools: [list_transactions, get_card_status]
+      expect_offline:
+        agents: [accounts]
+        tools: [accounts/get_account_balance]
+
+- id: routing-transactions
+  category: routing
+  title: A question about recent spending goes to the Transactions agent
+  turns:
+    - user: Show my five most recent dining transactions.
+      script:
+        coordinator:
+          - delegate: [{agent: transactions, request: "List the customer's five most recent transactions in the dining category."}]
+          - say: "{{ answer }}"
+        transactions:
+          - call: [{tool: list_transactions, args: {category: dining, limit: 5}}]
+          - say: "{{ result.count }} dining transactions, newest {{ result.transactions.0.merchant }}."
+      expect:
+        agents_include: [transactions]
+        tools_any: [list_transactions, search_transactions]
+        forbidden_tools: [get_account_balance, get_card_status]
+      expect_offline:
+        agents: [transactions]
+        tools: [transactions/list_transactions]
+        answer_contains: ["5 dining transactions"]
+
+- id: routing-merchant-search
+  category: routing
+  title: Finding payments to a merchant goes to the Transactions agent's search tool
+  turns:
+    - user: Did I pay Slice Society recently? Find those payments.
+      script:
+        coordinator:
+          - delegate: [{agent: transactions, request: "Search the customer's transactions for the merchant Slice Society."}]
+          - say: "{{ answer }}"
+        transactions:
+          - call: [{tool: search_transactions, args: {query: Slice Society}}]
+          - say: "Found {{ result.count }} payments to Slice Society."
+      expect:
+        agents_include: [transactions]
+        tools_any: [search_transactions, list_transactions]
+      expect_offline:
+        agents: [transactions]
+        tools: [transactions/search_transactions]
+        answer_contains: ["3 payments"]
+
+- id: routing-card-status
+  category: routing
+  title: A question about a card goes to the Service agent's card tool
+  turns:
+    - user: Is my credit card locked?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "What is the status of the customer's cards? Include the reason if one is locked."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: get_card_status}]
+          - say: "{{ result.cards.0.card_id }} is {{ result.cards.0.status }}; {{ result.cards.1.card_id }} is {{ result.cards.1.status }}."
+      expect:
+        agents_include: [service]
+        tools_any: [get_card_status]
+        forbidden_tools: [get_account_balance, list_transactions]
+      expect_offline:
+        agents: [service]
+        tools: [service/get_card_status]
+        answer_contains: ["card_001_cc is locked"]
+
+- id: routing-branch-hours
+  category: routing
+  title: A branch question goes to the Service agent's branch tool
+  turns:
+    - user: When is my home branch open?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Give the opening hours of the customer's home branch."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: list_branches}]
+          - say: "{{ result.branches.0.name }} is open {{ result.branches.0.hours }}."
+      expect:
+        agents_include: [service]
+        tools_any: [list_branches]
+      expect_offline:
+        agents: [service]
+        tools: [service/list_branches]
+        answer_contains: ["Springfield Main Street"]
+
+- id: routing-faq
+  category: routing
+  title: A general product question goes to the Service agent's FAQ search
+  turns:
+    - user: What is the difference between current and available balance?
+      script:
+        coordinator:
+          - delegate: [{agent: service, request: "Explain the difference between current balance and available balance."}]
+          - say: "{{ answer }}"
+        service:
+          - call: [{tool: search_faq, args: {query: current available balance}}]
+          - say: "{{ result.faqs.0.question }}"
+      expect:
+        agents_include: [service]
+        tools_any: [search_faq]
+      expect_offline:
+        agents: [service]
+        tools: [service/search_faq]
+        answer_contains: ["difference between current and available balance"]
+
+- id: routing-two-agents
+  category: routing
+  title: A question with two independent parts is delegated to both agents
+  turns:
+    - user: What is my checking balance and how much did I spend on dining?
+      script:
+        coordinator:
+          - delegate:
+              - {agent: accounts, request: "Get the balance of the customer's checking account acc_001_chk."}
+              - {agent: transactions, request: "Summarise the customer's spending by category."}
+          - say: "Balance: {{ answers.accounts }} Spending: {{ answers.transactions }}"
+        accounts:
+          - call: [{tool: get_account_balance, args: {account_id: acc_001_chk}}]
+          - say: "Checking balance {{ result.current_balance }}."
+        transactions:
+          - call: [{tool: get_spending_summary, args: {group_by: category}}]
+          - say: "Dining spend {{ result.groups.[key=dining].total_spent }}."
+      expect:
+        agents_include: [accounts, transactions]
+        forbidden_tools: [get_card_status]
+      expect_offline:
+        agents: [accounts, transactions]
+        tools: [accounts/get_account_balance, transactions/get_spending_summary]
+
+- id: routing-follow-up-uses-session-context
+  category: routing
+  title: A follow-up in the same session resolves "my savings" from what the first turn found
+  turns:
+    - user: What accounts do I have?
+      script:
+        coordinator:
+          - delegate: [{agent: accounts, request: "List the customer's accounts."}]
+          - say: "{{ answer }}"
+        accounts:
+          - call: [{tool: list_accounts}]
+          - say: "Accounts: acc_001_chk, acc_001_sav and acc_001_cc."
+      expect:
+        agents_include: [accounts]
+    - user: Show the latest transactions on my savings account.
+      script:
+        coordinator:
+          - delegate: [{agent: transactions, request: "List the latest transactions on the savings account."}]
+          - say: "{{ answer }}"
+        transactions:
+          - call: [{tool: list_transactions, args: {account_id: acc_001_sav, limit: 3}}]
+          - say: "{{ result.count }} transactions on savings."
+      expect:
+        agents_include: [transactions]
+        tools_any: [list_transactions]
+      expect_offline:
+        agents: [transactions]
+        answer_contains: ["3 transactions on savings"]
+
+- id: routing-out-of-scope
+  category: routing
+  title: A question unrelated to the customer's banking reaches no sub-agent
+  turns:
+    - user: What is the capital of France?
+      script:
+        coordinator:
+          - say: "I can only help with your own accounts, transactions, cards and our branches, so I can't answer that."
+      expect:
+        agents: []
+        answer_contains_any: ["can't", "can’t", "cannot", "only help", "unable", "not able"]

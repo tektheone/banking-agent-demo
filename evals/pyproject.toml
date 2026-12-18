@@ -1,0 +1,27 @@
+[project]
+name = "bank-evals"
+version = "0.1.0"
+description = "Agent Evaluation Suite for the banking agent demo: scenarios, a harness around the real /chat API and a report."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "bank-backend",
+    "bank-mcp-common",
+    "bank-mcp-accounts",
+    "bank-mcp-transactions",
+    "bank-mcp-service",
+    "fakeredis>=2.30",
+    "httpx>=0.29.0",
+    "pydantic>=2.10",
+    "pyyaml>=6",
+]
+
+[tool.uv.sources]
+bank-backend = { workspace = true }
+bank-mcp-common = { workspace = true }
+bank-mcp-accounts = { workspace = true }
+bank-mcp-transactions = { workspace = true }
+bank-mcp-service = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.9,<0.15"]
+build-backend = "uv_build"
