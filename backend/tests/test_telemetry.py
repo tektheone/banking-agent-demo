@@ -458,3 +458,21 @@ def test_traces_are_exported_only_when_telemetry_is_enabled(settings, monkeypatc
     assert enabled.hash_id("cust_001") != build_telemetry(replace(settings, jwt_secret="other-secret")).hash_id(
         "cust_001"
     )
+
+
+async def test_a_card_number_in_the_customer_message_is_masked_on_every_span(
+    make_traced, make_anthropic, claude
+) -> None:
+    traced = make_traced(delegate_to_accounts(make_anthropic, claude), accounts=accounts_model())
+
+    await traced.service.chat("cust_001", SESSION, "my card is 4111 1111 1111 1111, list my accounts")
+
+    everything = json.dumps(
+        [
+            {"attributes": dict(s.attributes), "events": [(e.name, dict(e.attributes)) for e in s.events]}
+            for s in traced.spans
+        ],
+        default=str,
+    )
+    assert "4111" not in everything
+    assert "[REDACTED:CARD]" in traced.of_kind("request")[0].attributes["langfuse.observation.input"]

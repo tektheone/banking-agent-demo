@@ -157,7 +157,7 @@ class ScopedToolset:
             return ToolCallRecord(
                 self.agent, name, args, ok=False, error=f"Unknown argument(s) for {name}: {', '.join(unknown)}."
             )
-        forwarded = {**args, CUSTOMER_ID_PARAM: self.scope.customer_id}
+        forwarded = {**self._restore_values(args), CUSTOMER_ID_PARAM: self.scope.customer_id}
         # The span records ``args``, which never include a customer_id (``forwarded`` is only sent to the server).
         with self.telemetry.tool_call(self.scope, self.agent, self.session.server, name, args) as span:
             try:
@@ -179,6 +179,16 @@ class ScopedToolset:
                 span.finish(ok=True)
         self._tool_event(record)
         return record
+
+    def _restore_values(self, value: Any) -> Any:
+        """Models only know placeholders for PII; the MCP server needs the real value in a search term."""
+        if isinstance(value, str):
+            return self.hooks.filter_text(value, stage="tool_input", agent=self.agent)
+        if isinstance(value, dict):
+            return {k: self._restore_values(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._restore_values(v) for v in value]
+        return value
 
     def model_text(self, record: ToolCallRecord) -> str:
         """What the model reads back for a tool call (passes through the redaction hook)."""
