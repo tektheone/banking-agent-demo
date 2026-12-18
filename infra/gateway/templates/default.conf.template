@@ -1,0 +1,99 @@
+# Edge gateway. The only service docker compose publishes for browser traffic:
+#   browser -> this nginx (rate limits, size limits, timeouts, headers, static UI)
+#           -> WAF (nginx + ModSecurity + OWASP CRS, blocking) -> backend
+# Rendered by nginx's entrypoint: only the ${EDGE_*} variables are substituted, nginx variables are untouched.
+
+server_tokens off;
+
+# --- Per-IP rate limits (a stand-in for DDoS protection; the stricter zones guard login and chat) ---
+limit_req_zone $binary_remote_addr zone=general:10m rate=${EDGE_RATE_GENERAL};
+limit_req_zone $binary_remote_addr zone=login:10m rate=${EDGE_RATE_LOGIN};
+limit_req_zone $binary_remote_addr zone=chat:10m rate=${EDGE_RATE_CHAT};
+limit_conn_zone $binary_remote_addr zone=perip:10m;
+limit_req_status 429;
+limit_conn_status 429;
+limit_req_log_level warn;
+limit_conn_log_level warn;
+
+# --- Request size and slow-client limits (slowloris, oversized bodies) ---
+client_max_body_size 32k;
+client_header_timeout 10s;
+client_body_timeout 10s;
+send_timeout 15s;
+keepalive_timeout 15s;
+keepalive_requests 200;
+large_client_header_buffers 4 8k;
+reset_timedout_connection on;
+
+# Present only when the request carries an Authorization: Bearer <something> header.
+# The gateway checks presence; the backend verifies the JWT.
+map $http_authorization $has_bearer {
+    default 0;
+    "~*^Bearer\s+\S+" 1;
+}
+
+gzip on;
+gzip_types text/css application/javascript image/svg+xml;
+
+server {
+    listen 8080;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    limit_req zone=general burst=40 nodelay;
+    limit_conn perip 20;
+    include /etc/nginx/snippets/security-headers.conf;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # --- API: only the routes the UI uses are reachable; /docs, /openapi.json and the rest are not ---
+    location = /api/healthz {
+        limit_except GET { deny all; }
+        proxy_pass http://${EDGE_UPSTREAM}/healthz;
+        include /etc/nginx/snippets/proxy.conf;
+    }
+
+    location = /api/auth/login {
+        limit_except POST { deny all; }
+        limit_req zone=login burst=5 nodelay;
+        proxy_pass http://${EDGE_UPSTREAM}/auth/login;
+        include /etc/nginx/snippets/proxy.conf;
+    }
+
+    location = /api/chat {
+        limit_except POST { deny all; }
+        limit_req zone=chat burst=10 nodelay;
+        default_type application/json;
+        if ($has_bearer = 0) {
+            include /etc/nginx/snippets/security-headers.conf;
+            add_header WWW-Authenticate "Bearer" always;
+            return 401 '{"detail":"Missing bearer token."}';
+        }
+        proxy_pass http://${EDGE_UPSTREAM}/chat;
+        include /etc/nginx/snippets/proxy.conf;
+    }
+
+    location /api/ {
+        default_type application/json;
+        return 404 '{"detail":"Not found."}';
+    }
+
+    # --- The built UI ---
+    location /assets/ {
+        # Vite fingerprints these file names, so they can be cached for good.
+        expires 1y;
+        try_files $uri =404;
+    }
+
+    location / {
+        # Single-page app: unknown paths fall back to index.html, which must never be cached.
+        expires -1;
+        try_files $uri /index.html;
+    }
+}

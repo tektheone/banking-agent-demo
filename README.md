@@ -5,10 +5,10 @@ login, to a FastAPI backend whose Claude coordinator agent delegates to accounts
 sub-agents. Each sub-agent reaches the bank's data through its own read-only MCP server. Everything runs
 locally on fake data; it is an internal demo, not a product.
 
-So far it has the seeded mock bank database, the three read-only MCP servers, and the chat API: mock login,
-a Claude coordinator, three OpenAI sub-agents, authorisation and a Redis session store. PII redaction,
-observability and cost tracking, the evaluation suite, the UI and the edge layer come in later phases (the
-backend has one small hook interface for them, see below).
+So far it has the seeded mock bank database, the three read-only MCP servers, the chat API (mock login, a
+Claude coordinator, three OpenAI sub-agents, authorisation and a Redis session store), the React chat UI and
+the local edge layer (gateway and WAF). PII redaction, observability and cost tracking and the evaluation suite
+come in later phases (the backend has one small hook interface for them, see below).
 
 ## Layout
 
@@ -20,7 +20,9 @@ backend has one small hook interface for them, see below).
 | `mcp_servers/service` | Service MCP server: `get_card_status`, `list_branches`, `search_faq`, `list_support_tickets`, `get_support_ticket` |
 | `mcp_servers/common` | Shared read-only database access and server helpers |
 | `infra/db` | Postgres schema, generated seed data and the read-only `bank_reader` role |
-| `frontend/` | Placeholder for the UI |
+| `frontend/` | React + TypeScript chat UI (Vite, Vitest) |
+| `infra/gateway` | Edge gateway: nginx config, security headers, and the Dockerfile that builds the UI into the image |
+| `infra/smoke` | Edge smoke test and the fake Claude it uses |
 
 Every MCP tool is read-only and takes a `customer_id`; it only ever returns that customer's data. The servers
 connect as `bank_reader`, which can only `SELECT`. Demo customers are `cust_001` to `cust_005`.
@@ -29,17 +31,23 @@ connect as `bank_reader`, which can only `SELECT`. Demo customers are `cust_001`
 
 - [uv](https://docs.astral.sh/uv/) (installs Python 3.12 and all packages)
 - Docker with Compose, for `make up`
+- Node.js 20.19+ (22 recommended), only to work on the UI outside Docker (`make ui-check`, `make ui-dev`)
 
 ## Run it
 
 ```sh
 cp .env.example .env   # then set ANTHROPIC_API_KEY and OPENAI_API_KEY (needed for /chat)
-make up                # build and start Postgres, Redis, the backend and the three MCP servers
+make up                # build and start Postgres, Redis, the backend, the three MCP servers, the WAF and the gateway
 ```
+
+Then open **http://127.0.0.1:8080**, pick a demo customer (`avery`, `jordan`, `riley`, `morgan` or `casey`) and
+sign in with the demo password (`DEMO_PASSWORD`, default `demo-password`). Without `ANTHROPIC_API_KEY` and
+`OPENAI_API_KEY` the UI works but each question ends in a "key is missing" error; `make smoke` (below) runs the
+same path against a fake model.
 
 | Service | URL |
 | --- | --- |
-| Backend | http://127.0.0.1:8000/healthz |
+| **Gateway: UI and API** | http://127.0.0.1:8080 (`/api/...`; health at `/healthz` and `/api/healthz`) |
 | Accounts MCP | http://127.0.0.1:8101/mcp |
 | Transactions MCP | http://127.0.0.1:8102/mcp |
 | Service MCP | http://127.0.0.1:8103/mcp |
@@ -47,13 +55,36 @@ make up                # build and start Postgres, Redis, the backend and the th
 Each MCP server also answers `GET /healthz`. `make down` stops the stack; `make reset` also deletes the
 database volume so the seed data reloads on the next `make up`.
 
+The gateway is the only service published for browser traffic. The backend and the WAF are not published at
+all, and the MCP servers, Postgres and Redis are bound to `127.0.0.1` for development only (the MCP servers
+have no authentication of their own, so keep it that way). To call the API from a terminal, go through the
+gateway: `/api/auth/login` and `/api/chat` below.
+
+## Request path
+
+```
+browser (React UI)
+   |  http://127.0.0.1:8080
+   v
+gateway  nginx: serves the built UI; per-IP rate limits, connection / body-size limits, timeouts, security
+   |     headers; /api/chat must carry a bearer token
+   v
+waf      nginx + ModSecurity + OWASP Core Rule Set (blocking mode)
+   v
+backend  FastAPI: verifies the JWT, runs the Coordinator agent -> sub-agents -> MCP servers   (+ Redis, Postgres)
+```
+
+The UI only ever calls `/api/auth/login` and `/api/chat` on its own origin. See [Edge layer](#edge-layer).
+
 ## Chat API
 
+Through the gateway (the `/api` prefix is stripped before the request reaches the backend):
+
 ```sh
-TOKEN=$(curl -s localhost:8000/auth/login -H 'content-type: application/json' \
+TOKEN=$(curl -s localhost:8080/api/auth/login -H 'content-type: application/json' \
   -d '{"username":"avery","password":"demo-password"}' | python3 -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
 
-curl -s localhost:8000/chat -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+curl -s localhost:8080/api/chat -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"session_id":"my-session-001","message":"What is my checking balance and what did I spend on dining?"}'
 ```
 
@@ -122,7 +153,8 @@ make down-observability   # stop it all (volumes are kept; `make reset` also del
 | Backend, `GET /usage` | Tokens and cost per session for the signed-in customer (JWT required, own sessions only; `?session_id=` narrows it) | bearer token |
 
 ```sh
-curl -s localhost:8000/usage -H "authorization: Bearer $TOKEN"
+# the backend is not published; call it from inside the compose network
+docker compose exec backend python -c "import urllib.request as u;print(u.urlopen(u.Request('http://localhost:8000/usage',headers={'authorization':'Bearer $TOKEN'})).read().decode())"
 ```
 
 Dashboards, datasources and the Prometheus scrape config are files under `infra/observability/` and load
@@ -148,6 +180,60 @@ How it works:
   and increments `bank_llm_unpriced_calls_total`. Prompt-cache discounts are not modelled, so costs are upper bounds.
 - CPU, memory and disk come from cAdvisor (per container) and node-exporter (host); on Docker Desktop the "host"
   is the Docker VM. cAdvisor needs a Linux Docker engine's cgroups and may show fewer labels on macOS.
+
+## Chat UI
+
+`frontend/` is a Vite + React + TypeScript app: a login screen (pick a seeded customer, enter the demo
+password), a chat view with message history, loading and error states (with a Retry button), and, under each
+answer, a collapsible "agents and tools" panel built from the `agents` list in the `/chat` response. Chat
+sessions are kept in the browser (`localStorage`, per customer, one backend `session_id` per chat); the token
+lives in `sessionStorage`, so closing the tab signs you out. A rejected token returns you to the login screen
+with your chats intact.
+
+```sh
+make ui-install   # npm ci
+make ui-check     # lint, typecheck, Vitest tests, production build (what CI runs)
+make ui-dev       # hot-reload dev server on http://127.0.0.1:5173, proxies /api to the gateway on :8080
+```
+
+## Edge layer
+
+Two nginx containers stand in for the edge of a real deployment (WAF, DDoS protection, API gateway). They are
+configured in `docker-compose.yml` and `infra/gateway/`.
+
+- **`gateway`** (`infra/gateway/templates/default.conf.template`) serves the built UI and proxies only the
+  routes the UI needs (`/api/auth/login`, `/api/chat`, `/api/healthz`; everything else under `/api` is a 404,
+  so the backend's `/docs` is not exposed).
+  - Per-IP rate limits (429 beyond them): 20 requests/s overall, 10/min on `/api/auth/login` and 30/min on
+    `/api/chat`, each with a small burst. Change them with `EDGE_RATE_GENERAL`, `EDGE_RATE_LOGIN` and
+    `EDGE_RATE_CHAT` in `.env`. At most 20 concurrent connections per IP.
+  - Request bodies over 32 KB are refused (413); header, body, keep-alive and send timeouts of 10-15 s
+    (slow-client protection); upstream reads time out after 120 s.
+  - `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+    `Permissions-Policy` and cross-origin headers on every response; `server_tokens off`.
+  - `/api/chat` without an `Authorization: Bearer ...` header gets a 401 right at the gateway. It only checks
+    that a token is present; the backend still verifies the JWT.
+- **`waf`** is the `owasp/modsecurity-crs` nginx image: ModSecurity v3 with the OWASP Core Rule Set at
+  paranoia level 1, `SecRuleEngine On` (blocking; anomaly score threshold 5). Requests that trip it get a 403.
+  Set `MODSEC_RULE_ENGINE: DetectionOnly` on the `waf` service to log instead of block (`docker compose logs
+  waf`). A WAF can have false positives: a chat message that reads like SQL may be blocked, and the UI says so.
+
+Behind Docker Desktop every browser request arrives from the same bridge address, so "per IP" is effectively
+"per machine" here. This is a local stand-in, not real DDoS protection or TLS.
+
+### Smoke test
+
+```sh
+make smoke   # start the stack with a fake Claude, then run infra/smoke/smoke_test.py
+```
+
+`docker-compose.smoke.yml` points the backend's Anthropic client at `infra/smoke/fake_anthropic.py`, so no API
+keys are needed. The script (Python standard library only) checks that the UI and security headers are served,
+`/api/chat` without a token is a 401, a SQL-injection-looking request is blocked by the WAF (403) while a normal
+one passes, login then chat reaches the backend and returns the fake model's answer, the backend is not
+published on the host, and the login rate limit answers 429 after its threshold. It runs in CI (the `compose`
+job). Run it against an already-running stack with `python3 infra/smoke/smoke_test.py` (`GATEWAY_URL`,
+`SMOKE_PASSWORD` override the defaults). It leaves the login allowance used up for about a minute.
 
 ## Security boundary
 
