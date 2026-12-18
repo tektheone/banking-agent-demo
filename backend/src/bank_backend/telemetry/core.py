@@ -10,8 +10,8 @@ One trace per ``/chat`` request::
           tool.call <tool>        one MCP tool call: arguments (never the customer_id), latency, error
 
 Identifiers on spans, metrics and in logs are salted hashes; the raw customer_id never
-leaves the process through telemetry. Free text goes through ``Telemetry.text`` so the
-PII phase has a single place to redact. With no tracer configured, spans are no-ops and
+leaves the process through telemetry. Free text goes through ``Telemetry.text``, the
+single place where PII is redacted. With no tracer configured, spans are no-ops and
 nothing is exported, but metrics and the cost tracker keep working.
 """
 

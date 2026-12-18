@@ -4,7 +4,7 @@ Every agent in a chat turn sends text to a model and records what it did through
 one ``ChatHooks`` object:
 
 - ``filter_text`` sees each piece of text on its way into or out of a model or the
-  user. The PII redactor (``bank_backend.pii``) implements it; the default returns the text unchanged.
+  user. The PII redactor (``bank_backend.pii``) implements it; the no-op default returns the text unchanged.
   ``tool_input`` and ``customer_view`` run the other way: they put real values back where a model's
   placeholders must not stay (tool arguments, the answer shown to the customer).
 - ``record`` receives an ``AgentEvent`` for every model call (with token usage),

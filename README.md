@@ -129,9 +129,9 @@ my savings" resolves to the right `account_id` without asking again.
 
 `backend/src/bank_backend/hooks.py` defines `ChatHooks`, the single seam for the next phases. `filter_text`
 is called on user input, on text going into a model (delegated requests, tool results) and on model output and
-the final answer, which is where PII redaction plugs in. `record` receives an event for every model call (with
+the final answer, which is where PII redaction plugs in (see PII redaction below). `record` receives an event for every model call (with
 token counts), tool call and authorisation decision, which is where tracing and the cost tracker plug in. The
-default `NoopHooks` does nothing. Pass your own object to `create_app(hooks=...)`.
+base `NoopHooks` does nothing, while the app's default is `RedactingHooks`. Pass your own object to `create_app(hooks=...)`.
 
 ## Observability and cost
 
@@ -171,7 +171,7 @@ How it works:
 - Customer and session ids appear on spans only as salted hashes (`bank.customer`,
   `bank.session`); the raw customer id is also scrubbed from prompt and completion text. Tool-call arguments
   never include `customer_id`. All free text on spans passes through `redact_for_telemetry`
-  (`telemetry/redaction.py`), a pass-through today, which is where the PII phase plugs in.
+  (`telemetry/redaction.py`), which delegates to the PII package's masking.
 - **Cost tracker.** Each LLM call is priced from tokens x the per-million price in
   `backend/src/bank_backend/telemetry/model_prices.toml` (versioned and dated; edit it when prices change, or point
   `MODEL_PRICES_FILE` at your own copy). Cost is a span attribute (`bank.cost.usd`), the Prometheus counters
