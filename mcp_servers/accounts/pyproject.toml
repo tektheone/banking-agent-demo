@@ -1,0 +1,16 @@
+[project]
+name = "bank-mcp-accounts"
+version = "0.1.0"
+description = "Read-only accounts MCP server for the banking agent demo."
+requires-python = ">=3.12,<3.13"
+dependencies = ["bank-mcp-common"]
+
+[project.scripts]
+bank-mcp-accounts = "bank_mcp_accounts.__main__:main"
+
+[tool.uv.sources]
+bank-mcp-common = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.9,<0.15"]
+build-backend = "uv_build"

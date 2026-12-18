@@ -1,0 +1,10 @@
+[project]
+name = "bank-mcp-common"
+version = "0.1.0"
+description = "Shared database and server helpers for the bank MCP servers."
+requires-python = ">=3.12,<3.13"
+dependencies = ["mcp>=2.3,<3", "psycopg[binary]>=3.2", "psycopg-pool>=3.2", "uvicorn>=0.32"]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.15"]
+build-backend = "uv_build"
