@@ -9,7 +9,7 @@ from typing import Annotated
 
 import anthropic
 from agents import set_tracing_disabled
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -22,6 +22,8 @@ from bank_backend.hooks import ChatHooks, NoopHooks
 from bank_backend.mcp_gateway import McpToolGateway
 from bank_backend.session_store import SESSION_ID_PATTERN, SessionAccessError, SessionStore
 from bank_backend.subagents import SubagentRunner
+from bank_backend.telemetry import METRICS_CONTENT_TYPE, Telemetry, TelemetryHooks, UsageStore, build_telemetry
+from bank_backend.telemetry.usage import PricingInfo, UsageResponse, total_of
 
 log = logging.getLogger(__name__)
 
@@ -83,18 +85,27 @@ def _response(result: ChatResult) -> ChatResponse:
 class _LazyChatService:
     """Builds the real service on first use, so importing the app never needs API keys or Redis."""
 
-    def __init__(self, settings: Settings, hooks: ChatHooks) -> None:
+    def __init__(self, settings: Settings, hooks: ChatHooks, telemetry: Telemetry) -> None:
         self._settings = settings
         self._hooks = hooks
+        self._telemetry = telemetry
         self._service: ChatService | None = None
         self.redis: Redis | None = None
+
+    def ensure_redis(self) -> Redis:
+        if self.redis is None:
+            self.redis = Redis.from_url(self._settings.redis_url)
+            if self._telemetry.usage is None:
+                self._telemetry.usage = UsageStore(self.redis, ttl_seconds=self._settings.usage_ttl_seconds)
+        return self.redis
 
     def get(self) -> ChatService:
         if self._service is None:
             settings = self._settings
-            self.redis = Redis.from_url(settings.redis_url)
             store = SessionStore(
-                self.redis, ttl_seconds=settings.session_ttl_seconds, max_messages=settings.history_max_messages
+                self.ensure_redis(),
+                ttl_seconds=settings.session_ttl_seconds,
+                max_messages=settings.history_max_messages,
             )
             gateways = {
                 "accounts": McpToolGateway("accounts", settings.accounts_mcp_url),
@@ -106,9 +117,10 @@ class _LazyChatService:
                 model_for=lambda _agent: settings.subagent_model,
                 hooks=self._hooks,
                 max_turns=settings.subagent_max_turns,
+                telemetry=self._telemetry,
             )
-            coordinator = Coordinator(anthropic.AsyncAnthropic(), runner, settings, self._hooks)
-            self._service = ChatService(store, coordinator, self._hooks)
+            coordinator = Coordinator(anthropic.AsyncAnthropic(), runner, settings, self._hooks, self._telemetry)
+            self._service = ChatService(store, coordinator, self._hooks, self._telemetry)
         return self._service
 
 
@@ -117,13 +129,15 @@ def create_app(
     *,
     hooks: ChatHooks | None = None,
     chat_service: ChatService | None = None,
+    telemetry: Telemetry | None = None,
 ) -> FastAPI:
     """Build the app. Tests pass their own ``chat_service``; otherwise it is built lazily from settings."""
     settings = settings or Settings.from_env()
-    hooks = hooks or NoopHooks()
+    telemetry = telemetry or build_telemetry(settings)
+    hooks = TelemetryHooks(hooks or NoopHooks(), telemetry)
     # The Agents SDK would otherwise upload traces (prompts, tool results) to OpenAI.
     set_tracing_disabled(True)
-    lazy = _LazyChatService(settings, hooks)
+    lazy = _LazyChatService(settings, hooks, telemetry)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -173,6 +187,34 @@ def create_app(
             log.warning("Anthropic request failed: %s", type(exc).__name__)
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The language model service failed.") from exc
         return _response(result)
+
+    @app.get("/usage", response_model=UsageResponse)
+    async def usage(
+        customer_id: CurrentCustomer,
+        session_id: Annotated[str | None, Query(pattern=SESSION_ID_PATTERN)] = None,
+    ) -> UsageResponse:
+        """Tokens and cost per session, for the signed-in customer's own sessions only."""
+        if telemetry.usage is None and chat_service is None:
+            lazy.ensure_redis()
+        if telemetry.usage is None:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Usage tracking is unavailable.")
+        try:
+            sessions = await telemetry.usage.for_customer(customer_id, session_id)
+        except RedisError as exc:
+            log.warning("Usage store unavailable: %s", type(exc).__name__)
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The usage store is unavailable.") from exc
+        if session_id is not None and not sessions:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No usage recorded for that session.")
+        prices = telemetry.prices
+        return UsageResponse(
+            sessions=sessions,
+            total=total_of(sessions),
+            pricing=PricingInfo(version=prices.version, as_of=prices.as_of, currency=prices.currency),
+        )
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics() -> Response:
+        return Response(telemetry.metrics.render(), media_type=METRICS_CONTENT_TYPE)
 
     return app
 

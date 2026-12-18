@@ -1,0 +1,39 @@
+# Model price table used by the cost tracker. Edit this file when prices change.
+#
+# - Prices are USD per million tokens (MTok), list price, no discounts or batch pricing.
+# - Cached-input discounts, cache writes, long-context tiers and data-residency multipliers are
+#   NOT modelled, so a cost is an upper-bound estimate for cache-heavy traffic.
+# - A model id also matches a dated snapshot of itself, e.g. "gpt-5.1-codex-2025-11-13".
+# - A model that is not listed costs 0 and is counted in `bank_llm_unpriced_calls_total`.
+# - Bump `version` and `as_of` whenever you change a price; both are returned by GET /usage.
+# - Point MODEL_PRICES_FILE at another file of this shape to override without rebuilding.
+
+version = "2026-12-18.1"
+as_of = "2026-12-18"
+currency = "USD"
+sources = [
+  "https://platform.claude.com/docs/en/about-claude/pricing",
+  "https://developers.openai.com/api/docs/models/gpt-5.1-codex",
+]
+
+# Anthropic (coordinator)
+[models."claude-sonnet-5-5"]
+input = "2.00"
+output = "10.00"
+
+[models."claude-opus-5-5"]
+input = "4.00"
+output = "20.00"
+
+[models."claude-haiku-5-5"]  # up to 100k-token prompts; larger prompts cost more
+input = "0.10"
+output = "0.50"
+
+[models."claude-fable-5-2"]
+input = "8.00"
+output = "40.00"
+
+# OpenAI (sub-agents)
+[models."gpt-5.1-codex"]
+input = "1.25"
+output = "10.00"

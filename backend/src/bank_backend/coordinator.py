@@ -23,6 +23,7 @@ from bank_backend.hooks import AgentEvent, ChatHooks
 from bank_backend.mcp_gateway import CustomerScope, ToolCallRecord
 from bank_backend.session_store import AccountRef, ChatMessage, SharedState
 from bank_backend.subagents import AGENT_LABELS, SubagentResult
+from bank_backend.telemetry import NULL_TELEMETRY, Telemetry
 
 
 class SubagentDispatcher(Protocol):
@@ -164,11 +165,13 @@ class Coordinator:
         subagents: SubagentDispatcher,
         settings: Settings,
         hooks: ChatHooks,
+        telemetry: Telemetry = NULL_TELEMETRY,
     ) -> None:
         self._client = client
         self._subagents = subagents
         self._settings = settings
         self._hooks = hooks
+        self._telemetry = telemetry
 
     async def handle(
         self,
@@ -188,49 +191,61 @@ class Coordinator:
         agent_calls: list[AgentCall] = []
         answer: str | None = None
 
-        for _ in range(self._settings.coordinator_max_steps):
-            response = await self._client.messages.create(
-                model=self._settings.coordinator_model,
-                max_tokens=4096,
-                system=system,
-                tools=tools,
-                messages=messages,
-                output_config={"effort": self._settings.coordinator_effort},
-            )
-            self._hooks.record(
-                AgentEvent(
-                    kind="model_call",
-                    agent="coordinator",
-                    name=self._settings.coordinator_model,
-                    session_id=scope.session_id,
-                    customer_id=scope.customer_id,
-                    input_tokens=getattr(response.usage, "input_tokens", 0) or 0,
-                    output_tokens=getattr(response.usage, "output_tokens", 0) or 0,
-                    detail={"stop_reason": response.stop_reason},
+        for step in range(1, self._settings.coordinator_max_steps + 1):
+            with self._telemetry.coordinator_turn(scope, step):
+                with self._telemetry.llm_call(
+                    scope, "coordinator", self._settings.coordinator_model, provider="anthropic"
+                ) as llm:
+                    llm.set_prompt({"system": system, "messages": messages})
+                    response = await self._client.messages.create(
+                        model=self._settings.coordinator_model,
+                        max_tokens=4096,
+                        system=system,
+                        tools=tools,
+                        messages=messages,
+                        output_config={"effort": self._settings.coordinator_effort},
+                    )
+                    llm.finish(
+                        input_tokens=getattr(response.usage, "input_tokens", 0) or 0,
+                        output_tokens=getattr(response.usage, "output_tokens", 0) or 0,
+                        completion=[block.model_dump(exclude_none=True) for block in response.content],
+                    )
+                self._hooks.record(
+                    AgentEvent(
+                        kind="model_call",
+                        agent="coordinator",
+                        name=self._settings.coordinator_model,
+                        session_id=scope.session_id,
+                        customer_id=scope.customer_id,
+                        input_tokens=getattr(response.usage, "input_tokens", 0) or 0,
+                        output_tokens=getattr(response.usage, "output_tokens", 0) or 0,
+                        detail={"stop_reason": response.stop_reason},
+                    )
                 )
-            )
-            text = "".join(block.text for block in response.content if block.type == "text").strip()
-            if response.stop_reason == "refusal":
-                answer = text or REFUSAL_MESSAGE
-                break
-            tool_uses = [block for block in response.content if block.type == "tool_use"]
-            if response.stop_reason != "tool_use" or not tool_uses:
-                answer = text or REFUSAL_MESSAGE
-                break
+                text = "".join(block.text for block in response.content if block.type == "text").strip()
+                if response.stop_reason == "refusal":
+                    answer = text or REFUSAL_MESSAGE
+                    break
+                tool_uses = [block for block in response.content if block.type == "tool_use"]
+                if response.stop_reason != "tool_use" or not tool_uses:
+                    answer = text or REFUSAL_MESSAGE
+                    break
 
-            assistant_blocks = [block.model_dump(exclude_none=True) for block in response.content]
-            messages.append({"role": "assistant", "content": assistant_blocks})
-            outcomes = await asyncio.gather(*(self._delegate(block, scope, entitlements, state) for block in tool_uses))
-            tool_results = []
-            for block, (content, result, is_error) in zip(tool_uses, outcomes, strict=True):
-                tool_results.append(
-                    {"type": "tool_result", "tool_use_id": block.id, "content": content, "is_error": is_error}
+                assistant_blocks = [block.model_dump(exclude_none=True) for block in response.content]
+                messages.append({"role": "assistant", "content": assistant_blocks})
+                outcomes = await asyncio.gather(
+                    *(self._delegate(block, scope, entitlements, state) for block in tool_uses)
                 )
-                if result is not None:
-                    all_results.append(result)
-                    agent_calls.append(AgentCall(result.agent, result.request, result.ok, result.tool_calls))
-            # All results for one assistant turn go back together in a single user message.
-            messages.append({"role": "user", "content": tool_results})
+                tool_results = []
+                for block, (content, result, is_error) in zip(tool_uses, outcomes, strict=True):
+                    tool_results.append(
+                        {"type": "tool_result", "tool_use_id": block.id, "content": content, "is_error": is_error}
+                    )
+                    if result is not None:
+                        all_results.append(result)
+                        agent_calls.append(AgentCall(result.agent, result.request, result.ok, result.tool_calls))
+                # All results for one assistant turn go back together in a single user message.
+                messages.append({"role": "user", "content": tool_results})
 
         new_state = update_shared_state(state, all_results) if all_results else state
         return CoordinatorResult(answer if answer is not None else STEP_LIMIT_MESSAGE, agent_calls, new_state)

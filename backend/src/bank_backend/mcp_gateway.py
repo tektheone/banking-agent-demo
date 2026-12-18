@@ -23,6 +23,7 @@ from mcp import Client
 from mcp.server.mcpserver import MCPServer
 
 from bank_backend.hooks import AgentEvent, ChatHooks
+from bank_backend.telemetry import NULL_TELEMETRY, Telemetry
 
 CUSTOMER_ID_PARAM = "customer_id"
 
@@ -130,6 +131,7 @@ class ScopedToolset:
     scope: CustomerScope
     hooks: ChatHooks
     calls: list[ToolCallRecord] = field(default_factory=list)
+    telemetry: Telemetry = field(default=NULL_TELEMETRY, repr=False)
 
     def spec(self, name: str) -> ToolSpec | None:
         return next((spec for spec in self.specs if spec.name == name), None)
@@ -156,20 +158,25 @@ class ScopedToolset:
                 self.agent, name, args, ok=False, error=f"Unknown argument(s) for {name}: {', '.join(unknown)}."
             )
         forwarded = {**args, CUSTOMER_ID_PARAM: self.scope.customer_id}
-        try:
-            result = await self.session.call_raw(name, forwarded)
-        except Exception as exc:  # transport failures become a tool error the model can report
-            record = ToolCallRecord(self.agent, name, args, ok=False, error=f"{name} failed: {type(exc).__name__}.")
-            self._tool_event(record)
-            return record
-        if result.is_error:
-            text = " ".join(getattr(block, "text", "") for block in result.content).strip()
-            record = ToolCallRecord(self.agent, name, args, ok=False, error=text or f"{name} failed.")
-        else:
-            data = result.structured_content if isinstance(result.structured_content, dict) else None
-            if data is None:
-                data = {"text": " ".join(getattr(block, "text", "") for block in result.content)}
-            record = ToolCallRecord(self.agent, name, args, ok=True, result=data)
+        # The span records ``args``, which never include a customer_id (``forwarded`` is only sent to the server).
+        with self.telemetry.tool_call(self.scope, self.agent, self.session.server, name, args) as span:
+            try:
+                result = await self.session.call_raw(name, forwarded)
+            except Exception as exc:  # transport failures become a tool error the model can report
+                record = ToolCallRecord(self.agent, name, args, ok=False, error=f"{name} failed: {type(exc).__name__}.")
+                span.finish(ok=False, error_type=type(exc).__name__)
+                self._tool_event(record)
+                return record
+            if result.is_error:
+                text = " ".join(getattr(block, "text", "") for block in result.content).strip()
+                record = ToolCallRecord(self.agent, name, args, ok=False, error=text or f"{name} failed.")
+                span.finish(ok=False, error_type="tool_error")
+            else:
+                data = result.structured_content if isinstance(result.structured_content, dict) else None
+                if data is None:
+                    data = {"text": " ".join(getattr(block, "text", "") for block in result.content)}
+                record = ToolCallRecord(self.agent, name, args, ok=True, result=data)
+                span.finish(ok=True)
         self._tool_event(record)
         return record
 

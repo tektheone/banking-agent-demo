@@ -102,6 +102,53 @@ the final answer, which is where PII redaction plugs in. `record` receives an ev
 token counts), tool call and authorisation decision, which is where tracing and the cost tracker plug in. The
 default `NoopHooks` does nothing. Pass your own object to `create_app(hooks=...)`.
 
+## Observability and cost
+
+Every `/chat` request is one OpenTelemetry trace; the backend also exposes Prometheus metrics and a per-session
+cost report. The tracing stack is optional and lives behind the compose `observability` profile; `make test` and
+a plain `make up` do not need it.
+
+```sh
+make up-observability     # `make up` + Langfuse, Prometheus, cAdvisor, node-exporter, Grafana (first start pulls ~2 GB)
+make down-observability   # stop it all (volumes are kept; `make reset` also deletes them)
+```
+
+| Where | What you see | Login |
+| --- | --- | --- |
+| Langfuse, http://localhost:3100 | One trace per chat: coordinator turns, each sub-agent call, each LLM call (model, tokens, cost, prompt and completion) and each MCP tool call (name, arguments, latency, errors) | `demo@bank-demo.local` / `bank-demo-local` |
+| Grafana, http://localhost:3001 | Dashboards *agent activity* (requests, agent / tool / LLM call counts, latency, errors), *infrastructure* (CPU, memory, disk per container and for the host) and *cost* (tokens and USD by agent, model, session) | anonymous viewer, or `admin` / `admin` |
+| Prometheus, http://localhost:9090 | Raw metrics and targets (Status > Targets) | none |
+| Backend, `GET /metrics` | The `bank_*` metrics Prometheus scrapes | none |
+| Backend, `GET /usage` | Tokens and cost per session for the signed-in customer (JWT required, own sessions only; `?session_id=` narrows it) | bearer token |
+
+```sh
+curl -s localhost:8000/usage -H "authorization: Bearer $TOKEN"
+```
+
+Dashboards, datasources and the Prometheus scrape config are files under `infra/observability/` and load
+automatically; the Langfuse project and its API keys are created on first start from `LANGFUSE_INIT_*` in
+`docker-compose.yml` (throwaway local values). Ports can be changed with `LANGFUSE_PORT`, `GRAFANA_PORT` and
+`PROMETHEUS_PORT`.
+
+How it works:
+
+- Spans are created where the phase-2 hook points are (`backend/src/bank_backend/telemetry/`). The backend exports
+  them over OTLP/HTTP only when `TELEMETRY_ENABLED=true`, to the endpoint in the standard
+  `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` variables (compose points them at Langfuse). With
+  it off nothing is exported and the backend behaves as before.
+- Customer and session ids appear on spans and metric labels only as salted hashes (`bank.customer`,
+  `bank.session`); the raw customer id is also scrubbed from prompt and completion text. Tool-call arguments
+  never include `customer_id`. All free text on spans passes through `redact_for_telemetry`
+  (`telemetry/redaction.py`), a pass-through today, which is where the PII phase plugs in.
+- **Cost tracker.** Each LLM call is priced from tokens x the per-million price in
+  `backend/src/bank_backend/telemetry/model_prices.toml` (versioned and dated; edit it when prices change, or point
+  `MODEL_PRICES_FILE` at your own copy). Cost is a span attribute (`bank.cost.usd`), the Prometheus counters
+  `bank_llm_cost_usd_total` and `bank_llm_tokens_total` (labels `agent`, `model`, `session`, `customer`), and the
+  `/usage` totals, which are kept in Redis for `USAGE_TTL_SECONDS` (7 days). A model missing from the table costs 0
+  and increments `bank_llm_unpriced_calls_total`. Prompt-cache discounts are not modelled, so costs are upper bounds.
+- CPU, memory and disk come from cAdvisor (per container) and node-exporter (host); on Docker Desktop the "host"
+  is the Docker VM. cAdvisor needs a Linux Docker engine's cgroups and may show fewer labels on macOS.
+
 ## Security boundary
 
 The Coordinator Agent handles authorisation, and no `customer_id` is ever chosen by an LLM. The MCP servers

@@ -1,4 +1,4 @@
-.PHONY: install lint format test test-live seed-sql up down reset logs
+.PHONY: install lint format test test-live seed-sql up down reset logs up-observability down-observability
 
 install:  ## Install all Python packages and dev tools into .venv
 	uv sync
@@ -24,11 +24,17 @@ seed-sql:  ## Regenerate infra/db/init/02_seed.sql from infra/db/generate_seed.p
 up:  ## Build and start the local stack, waiting until every service is healthy
 	docker compose up -d --build --wait
 
+up-observability:  ## `make up` plus Langfuse, Prometheus, cAdvisor, node-exporter and Grafana; the backend exports traces
+	TELEMETRY_ENABLED=true docker compose --profile observability up -d --build --wait
+
+down-observability:  ## Stop everything including the observability stack (keeps all volumes)
+	docker compose --profile observability down
+
 down:  ## Stop the stack (keeps the database volume)
 	docker compose down
 
 reset:  ## Stop the stack and delete the database volume so the seed reloads on next `make up`
-	docker compose down -v
+	docker compose --profile observability down -v
 
 logs:
 	docker compose logs -f

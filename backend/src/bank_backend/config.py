@@ -24,6 +24,13 @@ def _int(name: str, default: int, *, minimum: int = 1) -> int:
     return value
 
 
+def _bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _str(name: str, default: str) -> str:
     raw = os.environ.get(name)
     return raw.strip() if raw and raw.strip() else default
@@ -45,6 +52,12 @@ class Settings:
     accounts_mcp_url: str = "http://127.0.0.1:8101/mcp"
     transactions_mcp_url: str = "http://127.0.0.1:8102/mcp"
     service_mcp_url: str = "http://127.0.0.1:8103/mcp"
+    # Observability. Traces are exported over OTLP only when telemetry_enabled; metrics, cost tracking and
+    # /usage always work. The OTLP endpoint and headers come from the standard OTEL_EXPORTER_OTLP_* variables.
+    telemetry_enabled: bool = False
+    telemetry_max_content_chars: int = 8000
+    model_prices_file: str | None = None
+    usage_ttl_seconds: int = 604800
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -68,4 +81,8 @@ class Settings:
             accounts_mcp_url=_str("ACCOUNTS_MCP_URL", "http://127.0.0.1:8101/mcp"),
             transactions_mcp_url=_str("TRANSACTIONS_MCP_URL", "http://127.0.0.1:8102/mcp"),
             service_mcp_url=_str("SERVICE_MCP_URL", "http://127.0.0.1:8103/mcp"),
+            telemetry_enabled=_bool("TELEMETRY_ENABLED", False),
+            telemetry_max_content_chars=_int("TELEMETRY_MAX_CONTENT_CHARS", 8000, minimum=100),
+            model_prices_file=os.environ.get("MODEL_PRICES_FILE", "").strip() or None,
+            usage_ttl_seconds=_int("USAGE_TTL_SECONDS", 604800),
         )
