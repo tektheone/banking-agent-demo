@@ -41,5 +41,5 @@ class ChatService:
             state,
         )
         answer = self._hooks.filter_text(result.answer, stage="final_answer", agent="coordinator")
-        await self._store.save_turn(session_id, user_text, answer, result.state)
+        await self._store.save_turn(session_id, customer_id, user_text, answer, result.state)
         return ChatResult(session_id, answer, result.agent_calls)

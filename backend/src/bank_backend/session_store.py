@@ -76,6 +76,7 @@ class SessionStore:
             owner = owner.decode()
         if owner != customer_id:
             raise SessionAccessError("Session belongs to another customer.")
+        await self._redis.expire(owner_key, self._ttl)
 
     async def history(self, session_id: str) -> list[ChatMessage]:
         raw = await self._redis.lrange(self._key(session_id, "history"), 0, -1)
@@ -85,10 +86,12 @@ class SessionStore:
         raw = await self._redis.get(self._key(session_id, "state"))
         return SharedState.model_validate_json(raw) if raw else SharedState()
 
-    async def save_turn(self, session_id: str, user_text: str, answer: str, state: SharedState) -> None:
+    async def save_turn(
+        self, session_id: str, customer_id: str, user_text: str, answer: str, state: SharedState
+    ) -> None:
+        await self.claim(session_id, customer_id)
         history_key = self._key(session_id, "history")
         state_key = self._key(session_id, "state")
-        owner_key = self._key(session_id, "owner")
         async with self._redis.pipeline(transaction=True) as pipe:
             pipe.rpush(
                 history_key,
@@ -98,5 +101,4 @@ class SessionStore:
             pipe.ltrim(history_key, -self._max_messages, -1)
             pipe.set(state_key, state.model_dump_json(), ex=self._ttl)
             pipe.expire(history_key, self._ttl)
-            pipe.expire(owner_key, self._ttl)
             await pipe.execute()

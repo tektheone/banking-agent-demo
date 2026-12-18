@@ -22,7 +22,7 @@ async def test_new_session_starts_empty(store: SessionStore) -> None:
 async def test_turns_are_stored_in_order_and_trimmed_to_whole_pairs(store: SessionStore) -> None:
     await store.claim(SESSION, "cust_001")
     for n in range(3):
-        await store.save_turn(SESSION, f"question {n}", f"answer {n}", SharedState())
+        await store.save_turn(SESSION, "cust_001", f"question {n}", f"answer {n}", SharedState())
     history = await store.history(SESSION)
     assert [m.content for m in history] == ["question 1", "answer 1", "question 2", "answer 2"]
     assert history[0].role == "user"
@@ -33,13 +33,13 @@ async def test_shared_state_round_trips(store: SessionStore) -> None:
     state = SharedState(
         known_accounts=[AccountRef(account_id="acc_001_chk", account_type="checking")], last_account_id="acc_001_chk"
     )
-    await store.save_turn(SESSION, "q", "a", state)
+    await store.save_turn(SESSION, "cust_001", "q", "a", state)
     assert await store.shared_state(SESSION) == state
 
 
 async def test_every_key_expires_after_the_configured_ttl(store: SessionStore, redis) -> None:
     await store.claim(SESSION, "cust_001")
-    await store.save_turn(SESSION, "q", "a", SharedState())
+    await store.save_turn(SESSION, "cust_001", "q", "a", SharedState())
     keys = [key async for key in redis.scan_iter(f"chat:session:{SESSION}:*")]
     assert len(keys) == 3
     for key in keys:
@@ -57,3 +57,20 @@ async def test_session_is_bound_to_its_first_customer(store: SessionStore) -> No
 async def test_malformed_session_ids_are_refused(store: SessionStore, session_id: str) -> None:
     with pytest.raises(SessionAccessError):
         await store.claim(session_id, "cust_001")
+
+
+async def test_lapsed_owner_cannot_be_overwritten_by_save_turn(store: SessionStore, redis) -> None:
+    await store.claim(SESSION, "cust_001")
+    await redis.delete(f"chat:session:{SESSION}:owner")
+    await store.claim(SESSION, "cust_002")
+    with pytest.raises(SessionAccessError):
+        await store.save_turn(SESSION, "cust_001", "q", "a", SharedState())
+    assert await store.history(SESSION) == []
+
+
+async def test_save_turn_restores_a_lapsed_owner_key(store: SessionStore, redis) -> None:
+    await store.claim(SESSION, "cust_001")
+    await redis.delete(f"chat:session:{SESSION}:owner")
+    await store.save_turn(SESSION, "cust_001", "q", "a", SharedState())
+    with pytest.raises(SessionAccessError):
+        await store.claim(SESSION, "cust_002")
