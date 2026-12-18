@@ -22,6 +22,8 @@ from bank_backend.authorization import ACCOUNTS, SERVICE, TRANSACTIONS, permitte
 from bank_backend.hooks import AgentEvent, ChatHooks
 from bank_backend.mcp_gateway import CustomerScope, McpToolGateway, ScopedToolset, ToolCallRecord, ToolSpec
 from bank_backend.session_store import SharedState
+from bank_backend.telemetry import NULL_TELEMETRY, Telemetry
+from bank_backend.telemetry.runhooks import LlmCallRunHooks
 
 log = logging.getLogger(__name__)
 
@@ -112,20 +114,31 @@ class SubagentRunner:
         model_for: ModelFactory,
         hooks: ChatHooks,
         max_turns: int = 6,
+        telemetry: Telemetry = NULL_TELEMETRY,
     ) -> None:
         self._gateways = gateways
         self._model_for = model_for
         self._hooks = hooks
         self._max_turns = max_turns
+        self._telemetry = telemetry
 
     async def run(self, agent_name: str, request: str, scope: CustomerScope, state: SharedState) -> SubagentResult:
-        gateway = self._gateways[agent_name]
         request = self._hooks.filter_text(request, stage="model_input", agent=agent_name)
+        with self._telemetry.agent_call(scope, agent_name, request) as call:
+            result = await self._run(agent_name, request, scope, state)
+            call.finish(result.answer, ok=result.ok)
+            return result
+
+    async def _run(self, agent_name: str, request: str, scope: CustomerScope, state: SharedState) -> SubagentResult:
+        gateway = self._gateways[agent_name]
+        llm_hooks: LlmCallRunHooks | None = None
         try:
             async with gateway.connect() as session:
                 specs = permitted_tools(agent_name, await session.tools())
-                toolset = ScopedToolset(agent_name, session, specs, scope, self._hooks)
+                toolset = ScopedToolset(agent_name, session, specs, scope, self._hooks, telemetry=self._telemetry)
                 model = self._model_for(agent_name)
+                model_name = model if isinstance(model, str) else type(model).__name__
+                llm_hooks = LlmCallRunHooks(self._telemetry, scope, agent_name, model_name)
                 agent = Agent(
                     name=AGENT_LABELS[agent_name],
                     instructions=_instructions(agent_name, state),
@@ -135,14 +148,18 @@ class SubagentRunner:
                 )
                 # Tracing is off: it would upload prompts and tool results to OpenAI's trace service.
                 result = await Runner.run(
-                    agent, request, max_turns=self._max_turns, run_config=RunConfig(tracing_disabled=True)
+                    agent,
+                    request,
+                    max_turns=self._max_turns,
+                    run_config=RunConfig(tracing_disabled=True),
+                    hooks=llm_hooks,
                 )
                 usage = result.context_wrapper.usage
                 self._hooks.record(
                     AgentEvent(
                         kind="model_call",
                         agent=agent_name,
-                        name=model if isinstance(model, str) else type(model).__name__,
+                        name=model_name,
                         session_id=scope.session_id,
                         customer_id=scope.customer_id,
                         input_tokens=usage.input_tokens,
@@ -153,6 +170,8 @@ class SubagentRunner:
                 answer = self._hooks.filter_text(str(result.final_output or ""), stage="model_output", agent=agent_name)
                 return SubagentResult(agent_name, request, answer, toolset.calls)
         except Exception as exc:  # report to the coordinator, which tells the customer; never crash the turn
+            if llm_hooks is not None:
+                llm_hooks.close(exc)
             log.warning("%s sub-agent failed: %s: %s", agent_name, type(exc).__name__, exc)
             self._hooks.record(
                 AgentEvent(
