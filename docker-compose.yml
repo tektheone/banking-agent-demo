@@ -338,6 +338,8 @@ services:
       PROXY_TIMEOUT: 120s
       MODSEC_REQ_BODY_LIMIT: "65536"
       MODSEC_REQ_BODY_NOFILES_LIMIT: "65536"
+    volumes:
+      - ./infra/waf/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
     depends_on:
       backend:
         condition: service_healthy
