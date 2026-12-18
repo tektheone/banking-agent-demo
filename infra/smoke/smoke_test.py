@@ -89,7 +89,7 @@ def check_waf() -> None:
     clean = request("GET", "/api/healthz")
     check("a normal request passes the WAF and reaches the backend", clean.status == 200, f"got {clean.status}")
     attack = urllib.parse.quote("1' UNION SELECT NULL,username,password FROM users--")
-    blocked = request("GET", f"/api/healthz?id={attack}")
+    blocked = request("GET", f"/api/openapi.json?id={attack}")
     check("a SQL-injection-looking request is blocked by the WAF (403)", blocked.status == 403, f"got {blocked.status}")
 
 
