@@ -14,7 +14,7 @@ ENV EDGE_RATE_GENERAL=20r/s \
     EDGE_RATE_CHAT=30r/m \
     EDGE_UPSTREAM=waf:8080
 # The stock nginx.conf sets keepalive_timeout in http{}; ours (default.conf.template) must be the only one.
-RUN sed -i '/^\s*keepalive_timeout/d' /etc/nginx/nginx.conf
+RUN sed -i '/^[[:space:]]*keepalive_timeout/d' /etc/nginx/nginx.conf
 # nginx's entrypoint renders every *.template in this folder into /etc/nginx/conf.d/.
 COPY infra/gateway/templates/ /etc/nginx/templates/
 COPY infra/gateway/snippets/ /etc/nginx/snippets/
