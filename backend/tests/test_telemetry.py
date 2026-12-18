@@ -303,7 +303,7 @@ def client_for(app) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
-async def test_metrics_endpoint_exposes_activity_tokens_and_cost_with_hashed_labels(
+async def test_metrics_endpoint_exposes_activity_tokens_and_cost_per_agent_and_model(
     make_traced, make_anthropic, claude, settings, token_for
 ) -> None:
     traced = make_traced(delegate_to_accounts(make_anthropic, claude), accounts=accounts_model())
@@ -318,7 +318,6 @@ async def test_metrics_endpoint_exposes_activity_tokens_and_cost_with_hashed_lab
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/plain")
     body = response.text
-    session, customer = traced.telemetry.hash_id(SESSION), traced.telemetry.hash_id("cust_001")
     assert 'bank_chat_requests_total{outcome="ok"} 1.0' in body
     assert 'bank_agent_calls_total{agent="accounts",outcome="ok"} 1.0' in body
     assert 'bank_tool_calls_total{agent="accounts",outcome="ok",tool="list_accounts"} 1.0' in body
@@ -326,11 +325,12 @@ async def test_metrics_endpoint_exposes_activity_tokens_and_cost_with_hashed_lab
     assert "bank_chat_request_duration_seconds_bucket" in body
     assert "bank_tool_call_duration_seconds_count" in body
     samples = metric_samples(body)
-    labels = {"agent": "coordinator", "customer": customer, "model": "claude-sonnet-5-5", "session": session}
+    labels = {"agent": "coordinator", "model": "claude-sonnet-5-5"}
     assert samples["bank_llm_tokens_total", frozenset({**labels, "direction": "input"}.items())] == 20
     assert samples["bank_llm_tokens_total", frozenset({**labels, "direction": "output"}.items())] == 10
     expected_cost = 2 * (10 * 2 / 1e6 + 5 * 10 / 1e6)
     assert samples["bank_llm_cost_usd_total", frozenset(labels.items())] == pytest.approx(expected_cost)
+    assert not any("session" in dict(k[1]) or "customer" in dict(k[1]) for k in samples)
     assert (
         'bank_authorization_decisions_total{agent="coordinator",decision="delegation_allowed",outcome="allowed"}'
         in body

@@ -1,7 +1,7 @@
 {
   "uid": "bank-cost",
   "title": "Banking agents - cost",
-  "description": "LLM tokens and cost by agent, model and session.",
+  "description": "LLM tokens and cost by agent and model.",
   "tags": [
     "banking-agent-demo"
   ],
@@ -411,50 +411,6 @@
           "sort": "desc"
         }
       }
-    },
-    {
-      "id": 9,
-      "type": "bargauge",
-      "title": "Most expensive sessions in range (USD)",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 21,
-        "w": 24,
-        "h": 8
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "topk(10, sum by (session) (increase(bank_llm_cost_usd_total[$__range])))",
-          "legendFormat": "{{session}}",
-          "refId": "A",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "currencyUSD"
-        },
-        "overrides": []
-      },
-      "options": {
-        "displayMode": "gradient",
-        "orientation": "horizontal",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        }
-      },
-      "description": "Sessions are salted hashes of the session id; GET /usage returns the readable ids for the signed-in customer."
     }
   ],
   "templating": {

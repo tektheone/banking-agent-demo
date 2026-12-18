@@ -49,8 +49,7 @@ class Metrics:
             ["agent", "model"],
             registry=r,
         )
-        # session and customer are salted hashes, never raw ids.
-        usage_labels = ["agent", "model", "session", "customer"]
+        usage_labels = ["agent", "model"]
         self.llm_tokens = Counter("bank_llm_tokens_total", "LLM tokens.", [*usage_labels, "direction"], registry=r)
         self.llm_cost = Counter("bank_llm_cost_usd_total", "LLM cost in USD.", usage_labels, registry=r)
         self.authorization = Counter(

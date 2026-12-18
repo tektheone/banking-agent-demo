@@ -327,12 +327,11 @@ class LlmCall:
         span.end()
 
         m = t.metrics
-        session, customer = t.hash_id(scope.session_id), t.hash_id(scope.customer_id)
         m.llm_calls.labels(agent, model, "ok").inc()
         m.llm_duration.labels(agent, model).observe(elapsed)
-        m.llm_tokens.labels(agent, model, session, customer, "input").inc(input_tokens)
-        m.llm_tokens.labels(agent, model, session, customer, "output").inc(output_tokens)
-        m.llm_cost.labels(agent, model, session, customer).inc(cost_usd)
+        m.llm_tokens.labels(agent, model, "input").inc(input_tokens)
+        m.llm_tokens.labels(agent, model, "output").inc(output_tokens)
+        m.llm_cost.labels(agent, model).inc(cost_usd)
         if cost is None:
             m.llm_unpriced.labels(agent, model).inc()
             log.warning("No price for model %r; add it to model_prices.toml (cost counted as 0).", model)

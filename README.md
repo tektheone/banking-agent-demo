@@ -116,7 +116,7 @@ make down-observability   # stop it all (volumes are kept; `make reset` also del
 | Where | What you see | Login |
 | --- | --- | --- |
 | Langfuse, http://localhost:3100 | One trace per chat: coordinator turns, each sub-agent call, each LLM call (model, tokens, cost, prompt and completion) and each MCP tool call (name, arguments, latency, errors) | `demo@bank-demo.local` / `bank-demo-local` |
-| Grafana, http://localhost:3001 | Dashboards *agent activity* (requests, agent / tool / LLM call counts, latency, errors), *infrastructure* (CPU, memory, disk per container and for the host) and *cost* (tokens and USD by agent, model, session) | anonymous viewer, or `admin` / `admin` |
+| Grafana, http://localhost:3001 | Dashboards *agent activity* (requests, agent / tool / LLM call counts, latency, errors), *infrastructure* (CPU, memory, disk per container and for the host) and *cost* (tokens and USD by agent and model) | anonymous viewer, or `admin` / `admin` |
 | Prometheus, http://localhost:9090 | Raw metrics and targets (Status > Targets) | none |
 | Backend, `GET /metrics` | The `bank_*` metrics Prometheus scrapes | none |
 | Backend, `GET /usage` | Tokens and cost per session for the signed-in customer (JWT required, own sessions only; `?session_id=` narrows it) | bearer token |
@@ -136,14 +136,14 @@ How it works:
   them over OTLP/HTTP only when `TELEMETRY_ENABLED=true`, to the endpoint in the standard
   `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` variables (compose points them at Langfuse). With
   it off nothing is exported and the backend behaves as before.
-- Customer and session ids appear on spans and metric labels only as salted hashes (`bank.customer`,
+- Customer and session ids appear on spans only as salted hashes (`bank.customer`,
   `bank.session`); the raw customer id is also scrubbed from prompt and completion text. Tool-call arguments
   never include `customer_id`. All free text on spans passes through `redact_for_telemetry`
   (`telemetry/redaction.py`), a pass-through today, which is where the PII phase plugs in.
 - **Cost tracker.** Each LLM call is priced from tokens x the per-million price in
   `backend/src/bank_backend/telemetry/model_prices.toml` (versioned and dated; edit it when prices change, or point
   `MODEL_PRICES_FILE` at your own copy). Cost is a span attribute (`bank.cost.usd`), the Prometheus counters
-  `bank_llm_cost_usd_total` and `bank_llm_tokens_total` (labels `agent`, `model`, `session`, `customer`), and the
+  `bank_llm_cost_usd_total` and `bank_llm_tokens_total` (labels `agent`, `model` and, for tokens, `direction`), and the
   `/usage` totals, which are kept in Redis for `USAGE_TTL_SECONDS` (7 days). A model missing from the table costs 0
   and increments `bank_llm_unpriced_calls_total`. Prompt-cache discounts are not modelled, so costs are upper bounds.
 - CPU, memory and disk come from cAdvisor (per container) and node-exporter (host); on Docker Desktop the "host"
