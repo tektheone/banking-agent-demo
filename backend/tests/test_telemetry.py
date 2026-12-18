@@ -460,7 +460,9 @@ def test_traces_are_exported_only_when_telemetry_is_enabled(settings, monkeypatc
     )
 
 
-async def test_a_card_number_in_the_customer_message_is_masked_on_every_span(make_traced, make_anthropic, claude) -> None:
+async def test_a_card_number_in_the_customer_message_is_masked_on_every_span(
+    make_traced, make_anthropic, claude
+) -> None:
     traced = make_traced(delegate_to_accounts(make_anthropic, claude), accounts=accounts_model())
 
     await traced.service.chat("cust_001", SESSION, "my card is 4111 1111 1111 1111, list my accounts")
