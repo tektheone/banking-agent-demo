@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -18,8 +19,17 @@ from bank_backend.auth import AuthError, CurrentCustomer, authenticate, get_sett
 from bank_backend.chat import ChatResult, ChatService
 from bank_backend.config import Settings
 from bank_backend.coordinator import Coordinator
-from bank_backend.hooks import ChatHooks, NoopHooks
+from bank_backend.hooks import ChatHooks
 from bank_backend.mcp_gateway import McpToolGateway
+from bank_backend.pii import (
+    PlaceholderStore,
+    RedactingHooks,
+    Redaction,
+    SessionBusyError,
+    build_redaction,
+    install_log_redaction,
+    set_default_redaction,
+)
 from bank_backend.session_store import SESSION_ID_PATTERN, SessionAccessError, SessionStore
 from bank_backend.subagents import SubagentRunner
 from bank_backend.telemetry import METRICS_CONTENT_TYPE, Telemetry, TelemetryHooks, UsageStore, build_telemetry
@@ -85,9 +95,10 @@ def _response(result: ChatResult) -> ChatResponse:
 class _LazyChatService:
     """Builds the real service on first use, so importing the app never needs API keys or Redis."""
 
-    def __init__(self, settings: Settings, hooks: ChatHooks, telemetry: Telemetry) -> None:
+    def __init__(self, settings: Settings, hooks: ChatHooks, redaction: Redaction, telemetry: Telemetry) -> None:
         self._settings = settings
         self._hooks = hooks
+        self._redaction = redaction
         self._telemetry = telemetry
         self._service: ChatService | None = None
         self.redis: Redis | None = None
@@ -102,6 +113,7 @@ class _LazyChatService:
     def get(self) -> ChatService:
         if self._service is None:
             settings = self._settings
+            self._redaction.bind_store(PlaceholderStore(self.ensure_redis(), ttl_seconds=settings.session_ttl_seconds))
             store = SessionStore(
                 self.ensure_redis(),
                 ttl_seconds=settings.session_ttl_seconds,
@@ -120,7 +132,9 @@ class _LazyChatService:
                 telemetry=self._telemetry,
             )
             coordinator = Coordinator(anthropic.AsyncAnthropic(), runner, settings, self._hooks, self._telemetry)
-            self._service = ChatService(store, coordinator, self._hooks, self._telemetry)
+            self._service = ChatService(
+                store, coordinator, self._hooks, self._telemetry, turn_scope=self._redaction.turn
+            )
         return self._service
 
 
@@ -130,17 +144,27 @@ def create_app(
     hooks: ChatHooks | None = None,
     chat_service: ChatService | None = None,
     telemetry: Telemetry | None = None,
+    redaction: Redaction | None = None,
 ) -> FastAPI:
-    """Build the app. Tests pass their own ``chat_service``; otherwise it is built lazily from settings."""
+    """Build the app. Tests pass their own ``chat_service``; otherwise it is built lazily from settings.
+
+    PII redaction is always on: by default the hooks redact (``RedactingHooks``) and application logs are masked.
+    """
     settings = settings or Settings.from_env()
     telemetry = telemetry or build_telemetry(settings)
-    hooks = TelemetryHooks(hooks or NoopHooks(), telemetry)
+    redaction = redaction or build_redaction(settings)
+    # Telemetry wraps the redactor, so authorisation events still reach the inner hooks.
+    hooks = TelemetryHooks(hooks or RedactingHooks(redaction), telemetry)
+    set_default_redaction(redaction)
+    install_log_redaction()
     # The Agents SDK would otherwise upload traces (prompts, tool results) to OpenAI.
     set_tracing_disabled(True)
-    lazy = _LazyChatService(settings, hooks, telemetry)
+    lazy = _LazyChatService(settings, hooks, redaction, telemetry)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        # Load the name-recognition model before the first request, and refuse to start if it is missing.
+        await asyncio.to_thread(redaction.warm_up)
         yield
         if lazy.redis is not None:
             await lazy.redis.aclose()
@@ -171,6 +195,8 @@ def create_app(
             result = await service.chat(customer_id, body.session_id, body.message)
         except SessionAccessError as exc:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "That session is not available to you.") from exc
+        except SessionBusyError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
         except anthropic.AuthenticationError as exc:
             detail = "ANTHROPIC_API_KEY is missing or invalid."
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail) from exc

@@ -36,6 +36,18 @@ def _str(name: str, default: str) -> str:
     return raw.strip() if raw and raw.strip() else default
 
 
+def _bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be true or false, got {raw!r}")
+
+
 @dataclass(frozen=True)
 class Settings:
     jwt_secret: str = field(repr=False)
@@ -58,6 +70,11 @@ class Settings:
     telemetry_max_content_chars: int = 8000
     model_prices_file: str | None = None
     usage_ttl_seconds: int = 604800
+    # PII redaction: "presidio" (Presidio + spaCy) or "regex" (deterministic, no model; used by the tests).
+    pii_engine: str = "presidio"
+    pii_spacy_model: str = "en_core_web_sm"
+    # Put the real values back into the answer returned to the signed-in customer.
+    pii_restore_on_return: bool = True
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -85,4 +102,7 @@ class Settings:
             telemetry_max_content_chars=_int("TELEMETRY_MAX_CONTENT_CHARS", 8000, minimum=100),
             model_prices_file=os.environ.get("MODEL_PRICES_FILE", "").strip() or None,
             usage_ttl_seconds=_int("USAGE_TTL_SECONDS", 604800),
+            pii_engine=_str("PII_ENGINE", "presidio").lower(),
+            pii_spacy_model=_str("PII_SPACY_MODEL", "en_core_web_sm"),
+            pii_restore_on_return=_bool("PII_RESTORE_ON_RETURN", True),
         )

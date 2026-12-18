@@ -71,8 +71,10 @@ class SubagentResult:
     ok: bool = True
 
 
-def _instructions(agent: str, state: SharedState) -> str:
+def _instructions(agent: str, state: SharedState, hooks: ChatHooks) -> str:
     context = json.dumps(state.model_dump(exclude_defaults=True), indent=2)
+    # Only the session data goes through the filter; the fixed prompt text is ours.
+    context = hooks.filter_text(context, stage="model_input", agent=agent)
     return (
         f"{AGENT_INSTRUCTIONS[agent]}\n\n{COMMON_RULES}\n\n"
         "Session context (read-only, from earlier in this conversation; may be empty):\n"
@@ -141,7 +143,7 @@ class SubagentRunner:
                 llm_hooks = LlmCallRunHooks(self._telemetry, scope, agent_name, model_name)
                 agent = Agent(
                     name=AGENT_LABELS[agent_name],
-                    instructions=_instructions(agent_name, state),
+                    instructions=_instructions(agent_name, state, self._hooks),
                     model=model,
                     model_settings=ModelSettings(parallel_tool_calls=True),
                     tools=[_function_tool(toolset, spec) for spec in specs],

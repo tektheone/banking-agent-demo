@@ -4,7 +4,9 @@ Every agent in a chat turn sends text to a model and records what it did through
 one ``ChatHooks`` object:
 
 - ``filter_text`` sees each piece of text on its way into or out of a model or the
-  user. A PII redactor implements it; the default returns the text unchanged.
+  user. The PII redactor (``bank_backend.pii``) implements it; the default returns the text unchanged.
+  ``tool_input`` and ``customer_view`` run the other way: they put real values back where a model's
+  placeholders must not stay (tool arguments, the answer shown to the customer).
 - ``record`` receives an ``AgentEvent`` for every model call (with token usage),
   tool call and authorisation decision. A tracer or cost tracker implements it;
   the default drops events.
@@ -19,7 +21,9 @@ TextStage = Literal[
     "user_input",  # the customer's message, before any model sees it
     "model_input",  # text a model is about to receive (prompts, delegated requests, tool results)
     "model_output",  # text a model produced
-    "final_answer",  # the answer about to be returned to the customer and stored in history
+    "final_answer",  # the answer about to be stored in history (and, normally, returned to the customer)
+    "tool_input",  # a tool argument a model wrote, about to go to an MCP server (restore real values)
+    "customer_view",  # the stored answer, about to be shown to the authenticated customer (restore real values)
 ]
 
 EventKind = Literal["model_call", "tool_call", "authorization"]

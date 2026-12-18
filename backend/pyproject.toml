@@ -5,6 +5,7 @@ description = "FastAPI backend for the banking agent demo."
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "anthropic>=2.22,<3",
+    "en-core-web-sm",
     "fastapi>=0.115",
     "mcp>=2.3,<3",
     "opentelemetry-api>=1.30",
@@ -12,6 +13,7 @@ dependencies = [
     "opentelemetry-sdk>=1.30",
     "openai-agents>=0.27,<0.28",
     "prometheus-client>=0.21",
+    "presidio-analyzer>=2.2.366",
     "pydantic>=2.10",
     "pyjwt>=2.10",
     "redis>=6",
@@ -21,3 +23,6 @@ dependencies = [
 [build-system]
 requires = ["uv_build>=0.9,<0.15"]
 build-backend = "uv_build"
+
+[tool.uv.sources]
+en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }

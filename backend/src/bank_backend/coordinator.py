@@ -181,8 +181,10 @@ class Coordinator:
         user_text: str,
         state: SharedState,
     ) -> CoordinatorResult:
-        system = SYSTEM_PROMPT.format(context=json.dumps(state.model_dump(exclude_defaults=True), indent=2))
-        system = self._hooks.filter_text(system, stage="model_input", agent="coordinator")
+        context = json.dumps(state.model_dump(exclude_defaults=True), indent=2)
+        # Only the session data goes through the filter; the fixed prompt text is ours.
+        context = self._hooks.filter_text(context, stage="model_input", agent="coordinator")
+        system = SYSTEM_PROMPT.format(context=context)
         tools = delegation_tools(entitlements)
         messages: list[dict[str, Any]] = [{"role": m.role, "content": m.content} for m in history]
         messages.append({"role": "user", "content": user_text})
