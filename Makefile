@@ -1,4 +1,4 @@
-.PHONY: install lint format test seed-sql up down reset logs
+.PHONY: install lint format test test-live seed-sql up down reset logs
 
 install:  ## Install all Python packages and dev tools into .venv
 	uv sync
@@ -14,6 +14,9 @@ format:  ## Apply ruff fixes and formatting
 
 test:  ## Run the test suite (embedded Postgres unless TEST_DATABASE_URL is set)
 	uv run pytest
+
+test-live:  ## Optional live smoke test against the real APIs (needs ANTHROPIC_API_KEY and OPENAI_API_KEY)
+	uv run pytest backend/tests/test_live_smoke.py -rs
 
 seed-sql:  ## Regenerate infra/db/init/02_seed.sql from infra/db/generate_seed.py
 	uv run python infra/db/generate_seed.py

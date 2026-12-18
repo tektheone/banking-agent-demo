@@ -47,6 +47,9 @@ services:
         required: false
     environment:
       REDIS_URL: redis://redis:6379/0
+      ACCOUNTS_MCP_URL: http://accounts-mcp:8101/mcp
+      TRANSACTIONS_MCP_URL: http://transactions-mcp:8102/mcp
+      SERVICE_MCP_URL: http://service-mcp:8103/mcp
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:
