@@ -1,0 +1,119 @@
+# Local-only demo stack. Credentials below are throwaway local values, not secrets.
+x-python-service: &python-service
+  build:
+    context: .
+    dockerfile: infra/docker/python.Dockerfile
+  image: banking-agent-demo-python:local
+  restart: unless-stopped
+
+x-mcp-env: &mcp-env
+  DATABASE_URL: postgresql://bank_reader:bank_reader_local_only@postgres:5432/bank
+  MCP_HOST: 0.0.0.0
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: bank
+      POSTGRES_USER: bank_admin
+      POSTGRES_PASSWORD: bank_admin_local_only
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Schema, seed data and the read-only role load on first start (empty volume).
+      - ./infra/db/init:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bank_admin -d bank"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    <<: *python-service
+    command: ["uvicorn", "bank_backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      accounts-mcp:
+        condition: service_healthy
+      transactions-mcp:
+        condition: service_healthy
+      service-mcp:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  accounts-mcp:
+    <<: *python-service
+    command: ["bank-mcp-accounts"]
+    environment:
+      <<: *mcp-env
+      MCP_PORT: "8101"
+    ports:
+      - "127.0.0.1:8101:8101"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8101/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  transactions-mcp:
+    <<: *python-service
+    command: ["bank-mcp-transactions"]
+    environment:
+      <<: *mcp-env
+      MCP_PORT: "8102"
+    ports:
+      - "127.0.0.1:8102:8102"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8102/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  service-mcp:
+    <<: *python-service
+    command: ["bank-mcp-service"]
+    environment:
+      <<: *mcp-env
+      MCP_PORT: "8103"
+    ports:
+      - "127.0.0.1:8103:8103"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8103/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
