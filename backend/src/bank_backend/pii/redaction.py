@@ -139,6 +139,7 @@ class Redaction:
     ) -> None:
         self.detector = detector
         self.redactor = Redactor(detector)
+        self._regex_redactor = Redactor(RegexDetector())
         self.restore_on_return = restore_on_return
         self._store = store
 
@@ -174,7 +175,9 @@ class Redaction:
 
     def redact(self, text: str) -> str:
         """Replace PII with this session's placeholders. Outside a turn the placeholders cannot be restored."""
-        mapping = _current.get() or PlaceholderMap()
+        mapping = _current.get()
+        if mapping is None:
+            mapping = PlaceholderMap()
         return self.redactor.redact(text, mapping.placeholder_for, known=mapping)
 
     def restore(self, text: str) -> str:
@@ -182,7 +185,10 @@ class Redaction:
         return mapping.restore(text) if mapping is not None else text
 
     def redact_for_telemetry(self, text: str, *, ner: bool = True) -> str:
-        return self.redactor.redact(text, _telemetry_label, known=_current.get(), ner=ner)
+        # ner=False means the cheap regex rules only: no model, and no chance of the detector logging while it
+        # is itself being called from the logging machinery.
+        redactor = self.redactor if ner else self._regex_redactor
+        return redactor.redact(text, _telemetry_label, known=_current.get(), ner=ner)
 
 
 _default: Redaction | None = None
@@ -200,7 +206,7 @@ def redact_for_telemetry(text: str, *, ner: bool = True) -> str:
 
     Values become ``[REDACTED:CARD]`` and the like. Session placeholders such as ``<CARD_1>`` pass through, since
     they are not PII. Inside a chat turn, values the session has already seen are masked even if the detector
-    would not spot them on their own. ``ner=False`` skips statistical name recognition (cheap, no model).
+    would not spot them on their own. ``ner=False`` uses the regex rules only (cheap, no model).
     """
     return (_default or _fallback).redact_for_telemetry(str(text), ner=ner)
 

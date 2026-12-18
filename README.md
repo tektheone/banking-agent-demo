@@ -6,8 +6,8 @@ sub-agents. Each sub-agent reaches the bank's data through its own read-only MCP
 locally on fake data; it is an internal demo, not a product.
 
 So far it has the seeded mock bank database, the three read-only MCP servers, the chat API (mock login, a
-Claude coordinator, three OpenAI sub-agents, authorisation and a Redis session store), the React chat UI and
-the local edge layer (gateway and WAF). PII redaction, observability and cost tracking and the evaluation suite
+Claude coordinator, three OpenAI sub-agents, authorisation, a Redis session store and PII redaction), the React
+chat UI and the local edge layer (gateway and WAF). Observability and cost tracking and the evaluation suite
 come in later phases (the backend has one small hook interface for them, see below).
 
 ## Layout
@@ -234,6 +234,31 @@ one passes, login then chat reaches the backend and returns the fake model's ans
 published on the host, and the login rate limit answers 429 after its threshold. It runs in CI (the `compose`
 job). Run it against an already-running stack with `python3 infra/smoke/smoke_test.py` (`GATEWAY_URL`,
 `SMOKE_PASSWORD` override the defaults). It leaves the login allowance used up for about a minute.
+
+### PII redaction
+
+`backend/src/bank_backend/pii/` keeps personal data away from every model and from the logs. It plugs into the
+hook points above (`RedactingHooks` is the default hooks object):
+
+- Redacted: the customer's message before any model sees it, every MCP tool result before a model reads it, the
+  session context in prompts, delegated requests, and model output before it is stored or returned.
+- Detected: names, emails, phone numbers, card numbers (Luhn-checked), account and routing numbers, SSN-like ids
+  and street addresses. Detection is Presidio's analyzer (spaCy `en_core_web_sm` for names, plus its built-in
+  recognisers) combined with regex rules; JSON field names such as `card_number` also say what a value is.
+  `PII_ENGINE=regex` uses the regex rules alone (deterministic, no model; the tests default to it).
+- Placeholders are stable: the same value is always `<CARD_1>`, `<PERSON_2>`, ... for the whole session, whatever
+  its formatting. The mapping is held server-side in Redis (`chat:session:<id>:pii`, same TTL as the session) and
+  never sent to a model or logged. Conversation history stores the placeholder form.
+- Restore: placeholders a model puts in tool arguments (for example a search term) become the real value before the
+  MCP call, and the answer returned to the signed-in customer has real values put back. Set
+  `PII_RESTORE_ON_RETURN=false` to show placeholders instead.
+- Logs: every log record (message, arguments, exception text) is masked as `[REDACTED:CARD]` and the like, using the
+  regex rules plus values the current session has already seen. `redact_for_telemetry(text)` (and
+  `redact_data_for_telemetry(obj)`) in `bank_backend.pii` give the observability phase the same masking.
+- Limits: statistical name recognition is imperfect (spaCy small), so a name that never appeared in a tool field and
+  is not in a recognisable spot can slip through; lower-case street addresses are not detected. Branch phone numbers
+  and addresses are treated as PII too, so with restore off they show as placeholders. The mapping in Redis is not
+  encrypted. Two messages in one session at the same time are serialised (the second gets `409` if it waits 30 s).
 
 ## Security boundary
 

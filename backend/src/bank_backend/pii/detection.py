@@ -207,6 +207,8 @@ class PresidioDetector:
         if self._analyzer is None:
             with self._lock:
                 if self._analyzer is None:
+                    import logging
+
                     from presidio_analyzer import AnalyzerEngine
                     from presidio_analyzer.nlp_engine import NlpEngineProvider
 
@@ -216,6 +218,8 @@ class PresidioDetector:
                             "models": [{"lang_code": "en", "model_name": self._spacy_model}],
                         }
                     ).create_engine()
+                    # Presidio's debug logging prints the text it analyses; keep it at warnings and above.
+                    logging.getLogger("presidio-analyzer").setLevel(logging.WARNING)
                     self._analyzer = AnalyzerEngine(nlp_engine=nlp, supported_languages=["en"])
         return self._analyzer
 
