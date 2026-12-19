@@ -37,8 +37,8 @@ up-observability:  ## `make up` plus Langfuse, Prometheus, cAdvisor, node-export
 down-observability:  ## Stop everything including the observability stack (keeps all volumes)
 	docker compose --profile observability down
 
-down:  ## Stop the stack (keeps the database volume)
-	docker compose down --remove-orphans
+down:  ## Stop the stack, including the observability services if they are running (keeps all volumes)
+	docker compose --profile observability down --remove-orphans
 
 reset:  ## Stop the stack and delete the database volume so the seed reloads on next `make up`
 	docker compose --profile observability down -v --remove-orphans

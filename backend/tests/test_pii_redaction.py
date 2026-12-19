@@ -207,3 +207,21 @@ def test_log_records_never_carry_raw_pii(caplog: pytest.LogCaptureFixture) -> No
         assert raw not in text
     assert "[REDACTED:CARD]" in text and "[REDACTED:SSN]" in text
     assert "Traceback" in text
+
+
+def test_uvicorn_access_records_still_format_and_are_masked() -> None:
+    from uvicorn.logging import AccessFormatter
+
+    set_default_redaction(Redaction(RegexDetector()))
+    install_log_redaction()
+    record = logging.getLogger("uvicorn.access").makeRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:41384", "GET", "/accounts?email=a@example.com", "1.1", 200),
+        None,
+    )
+    line = AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s').format(record)
+    assert line == '127.0.0.1:41384 - "GET /accounts?email=[REDACTED:EMAIL] HTTP/1.1" 200 OK'

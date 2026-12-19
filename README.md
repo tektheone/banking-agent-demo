@@ -103,11 +103,13 @@ cp .env.example .env     # then set ANTHROPIC_API_KEY and OPENAI_API_KEY
 make up                  # build and start Postgres, Redis, backend, the 3 MCP servers, WAF and gateway
 ```
 
+The first `make up` builds the images and can take 10 minutes or more; later starts take about a minute.
+
 Open **http://127.0.0.1:8080**, pick a demo customer and sign in with the demo password (`demo-password` unless
 you set `DEMO_PASSWORD`). Customers: `avery`, `jordan`, `riley`, `morgan`, `casey` (= `cust_001` to `cust_005`).
 
-`make down` stops the stack. `make reset` also deletes the database volume so the seed data reloads on the next
-`make up`. Ports and keys are documented in `.env.example`.
+`make down` stops the stack, including the observability services if they are running. `make reset` also deletes
+the database volumes so the seed data reloads on the next `make up`. Ports and keys are documented in `.env.example`.
 
 | Service | URL |
 | --- | --- |
@@ -152,8 +154,11 @@ The tracing stack is optional and sits behind the compose `observability` profil
 
 ```sh
 make up-observability     # `make up` + Langfuse, Prometheus, cAdvisor, node-exporter, Grafana (first start pulls ~2 GB)
-make down-observability   # stop it all (volumes are kept; `make reset` also deletes them)
+make down-observability   # stop it all, same as `make down` (volumes are kept; `make reset` also deletes them)
 ```
+
+The first start also runs Langfuse's database migrations, so `make up-observability` can take several minutes
+before it returns; it waits until Langfuse answers.
 
 | Where | What you see | Login |
 | --- | --- | --- |
@@ -189,7 +194,8 @@ How it works:
   `USAGE_TTL_SECONDS` (7 days). A model missing from the table costs 0 and increments
   `bank_llm_unpriced_calls_total`. Prompt-cache discounts are not modelled, so costs are upper bounds.
 - CPU, memory and disk come from cAdvisor (per container) and node-exporter (host). On Docker Desktop the "host" is
-  the Docker VM, and cAdvisor may show fewer labels on macOS.
+  the Docker VM, and on Docker Desktop for Mac cAdvisor only sees that VM as a whole: the three per-container panels
+  (CPU, memory, disk) of the *infrastructure* dashboard stay empty there, while the host and backend panels work.
 
 ## Tests and evals
 
