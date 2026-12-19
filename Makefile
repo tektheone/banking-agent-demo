@@ -40,7 +40,7 @@ down-observability:  ## Stop everything including the observability stack (keeps
 down:  ## Stop the stack, including the observability services if they are running (keeps all volumes)
 	docker compose --profile observability down --remove-orphans
 
-reset:  ## Stop the stack and delete the database volume so the seed reloads on next `make up`
+reset:  ## Stop the stack and delete the database volumes so the seed reloads on next `make up`
 	docker compose --profile observability down -v --remove-orphans
 
 logs:

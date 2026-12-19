@@ -422,7 +422,7 @@ The main ones: `COORDINATOR_MODEL` (default `claude-sonnet-5-5`), `COORDINATOR_E
   restore off they show as placeholders. Two messages in one session at the same time are serialised (the second
   gets `409` if it waits 30 s).
 - **Costs are estimates.** Prices come from a dated table that you maintain; prompt-cache discounts are not modelled,
-  and a model missing from the table costs 0. cAdvisor shows fewer labels on macOS, and on Docker Desktop the host
-  CPU, memory and disk are those of the Docker VM.
+  and a model missing from the table costs 0. on Docker Desktop the host CPU, memory and disk are those of the
+  Docker VM (see the observability section for the macOS cAdvisor caveat).
 - **Observability is optional and heavy.** Langfuse brings ClickHouse, MinIO and more; the first `make
   up-observability` pulls about 2 GB. The Langfuse and Grafana logins in this README are throwaway local values.
