@@ -57,7 +57,7 @@ services:
       - ./infra/db/init:/docker-entrypoint-initdb.d:ro
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U bank_admin -d bank"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U bank_admin -d bank"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -100,7 +100,8 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
       interval: 3s
       timeout: 3s
-      retries: 20
+      # Start-up loads the PII models; next to Langfuse's first-start migrations on 4 CPUs that took over 2 minutes.
+      retries: 80
 
   accounts-mcp:
     <<: *python-service
@@ -182,6 +183,13 @@ services:
       LANGFUSE_INIT_USER_EMAIL: demo@bank-demo.local
       LANGFUSE_INIT_USER_NAME: Demo
       LANGFUSE_INIT_USER_PASSWORD: bank-demo-local
+    healthcheck:
+      # The first start runs several minutes of database migrations before the port opens, so make `--wait` cover it.
+      # Next.js listens on the container's hostname, not on 127.0.0.1.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://$$(hostname):3000/api/public/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
 
   langfuse-worker:
     profiles: [observability]
@@ -209,7 +217,7 @@ services:
     volumes:
       - langfuse_postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U langfuse -d langfuse"]
       interval: 3s
       timeout: 3s
       retries: 30
@@ -343,6 +351,7 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+        restart: true # nginx resolves `backend` once at start, so it must restart when the backend is recreated
     healthcheck:
       # The Host header must not be a bare IP, or CRS rule 920350 blocks the probe.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "--header", "Host: waf.internal", "http://127.0.0.1:8080/healthz"]
@@ -365,6 +374,10 @@ services:
     depends_on:
       waf:
         condition: service_healthy
+        restart: true # same reason: the gateway resolves `waf` once at start
+      backend:
+        condition: service_healthy
+        restart: true # compose does not chain restarts through waf, so list the backend here too
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 3s

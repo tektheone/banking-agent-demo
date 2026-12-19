@@ -16,6 +16,7 @@ from bank_backend.pii.redaction import redact_for_telemetry
 
 WITHHELD = "[log message withheld: it could not be redacted]"
 _MARKER = "_pii_redacting_factory"
+ACCESS_LOGGER = "uvicorn.access"
 
 
 def _mask(text: str) -> str:
@@ -31,6 +32,10 @@ def install_log_redaction() -> None:
     def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = previous(*args, **kwargs)
         try:
+            if record.name == ACCESS_LOGGER and isinstance(record.args, tuple):
+                # uvicorn's AccessFormatter unpacks these arguments itself, so keep their shape and mask each one.
+                record.args = tuple(_mask(arg) if isinstance(arg, str) else arg for arg in record.args)
+                return record
             record.msg = _mask(record.getMessage())
             record.args = None
             if record.exc_info and record.exc_info[0] is not None and not record.exc_text:
